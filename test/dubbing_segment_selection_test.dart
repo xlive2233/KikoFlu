@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -100,11 +101,11 @@ void main() {
         String executable,
         List<String> arguments, {
         String? workingDirectory,
+        Encoding? stdoutEncoding,
       }) async {
         capturedExecutable = executable;
         capturedArgs = List<String>.from(arguments);
-        await File(arguments.last).writeAsBytes(sampleWav);
-        return ProcessResult(0, 0, '', '');
+        return ProcessResult(0, 0, sampleWav, '');
       }
 
       final extractor = ReferenceVoiceExtractor(
@@ -145,6 +146,7 @@ void main() {
         String executable,
         List<String> arguments, {
         String? workingDirectory,
+        Encoding? stdoutEncoding,
       }) async =>
           ProcessResult(0, 1, '', 'boom');
 
@@ -179,6 +181,7 @@ void main() {
         String executable,
         List<String> arguments, {
         String? workingDirectory,
+        Encoding? stdoutEncoding,
       }) async =>
           throw ProcessException('ffmpeg', arguments, 'No such file or directory');
 

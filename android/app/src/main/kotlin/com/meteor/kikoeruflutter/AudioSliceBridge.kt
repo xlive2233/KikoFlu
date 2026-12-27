@@ -117,7 +117,7 @@ class AudioSliceBridge(
                             )
                             inputDone = true
                         } else {
-                            val pts = extractor.sampleTrackTime
+                            val pts = extractor.sampleTime
                             if (pts >= endUs) {
                                 codec.queueInputBuffer(
                                     inputIndex,

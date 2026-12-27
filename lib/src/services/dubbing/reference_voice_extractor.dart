@@ -158,6 +158,7 @@ typedef ProcessRunner = Future<ProcessResult> Function(
   String executable,
   List<String> arguments, {
   String? workingDirectory,
+  Encoding? stdoutEncoding,
 });
 
 /// 参考音抽取：字幕选段 + 平台切片（Android 原生通道 / Linux ffmpeg CLI）+ 样本落盘。
@@ -171,8 +172,21 @@ class ReferenceVoiceExtractor {
     String? ffmpegExecutable,
   })  : _channel = channel ?? _defaultChannel,
         _documentsDirProvider = documentsDirProvider ?? getApplicationDocumentsDirectory,
-        _processRunner = processRunner ?? Process.run,
+        _processRunner = processRunner ?? _defaultProcessRunner,
         _ffmpegExecutable = ffmpegExecutable ?? 'ffmpeg';
+
+  static Future<ProcessResult> _defaultProcessRunner(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Encoding? stdoutEncoding,
+  }) =>
+      Process.run(
+        executable,
+        arguments,
+        workingDirectory: workingDirectory,
+        stdoutEncoding: stdoutEncoding,
+      );
 
   static const MethodChannel _defaultChannel = MethodChannel(
     'com.meteor.kikoeruflutter/audio_dubbing',
@@ -218,7 +232,7 @@ class ReferenceVoiceExtractor {
     if (Platform.isAndroid) {
       wavBytes = await _sliceViaChannel(path, startMs, endMs);
     } else if (Platform.isLinux) {
-      wavBytes = await _sliceViaFfmpeg(path, startMs, endMs, sampleFile);
+      wavBytes = await _sliceViaFfmpeg(path, startMs, endMs);
     } else {
       throw ReferenceExtractionUnsupportedException(
         '当前平台不支持音频切片，请改用本地音频文件作为参考音',
@@ -273,12 +287,12 @@ class ReferenceVoiceExtractor {
     }
   }
 
-  /// Linux ffmpeg CLI 回退：解码指定区间为 16bit PCM WAV，直接写入 [outputFile]。
+  /// Linux ffmpeg CLI 回退：解码指定区间为 16bit PCM WAV，输出到进程标准输出，
+  /// 避免先落盘再回读时的文件可见性竞争；样本字节由 [extract] 统一写入样本目录。
   Future<Uint8List> _sliceViaFfmpeg(
     String inputPath,
     int startMs,
     int endMs,
-    File outputFile,
   ) async {
     final startSec = (startMs / 1000).toStringAsFixed(3);
     final endSec = (endMs / 1000).toStringAsFixed(3);
@@ -291,12 +305,16 @@ class ReferenceVoiceExtractor {
       '-ar', '44100',
       '-c:a', 'pcm_s16le',
       '-f', 'wav',
-      outputFile.path,
+      '-',
     ];
 
     final ProcessResult result;
     try {
-      result = await _processRunner(_ffmpegExecutable, arguments);
+      result = await _processRunner(
+        _ffmpegExecutable,
+        arguments,
+        stdoutEncoding: null,
+      );
     } on ProcessException catch (error) {
       throw ReferenceExtractionUnsupportedException(
         '未找到 ffmpeg，无法在本机切片参考音，请改用「选择本地音频」手动挑选（${error.message}）',
@@ -310,7 +328,16 @@ class ReferenceVoiceExtractor {
       );
     }
 
-    return outputFile.readAsBytes();
+    final raw = result.stdout;
+    final bytes = raw is List<int>
+        ? Uint8List.fromList(raw)
+        : Uint8List.fromList(raw.toString().codeUnits);
+    if (bytes.length < 12) {
+      throw ReferenceExtractionUnsupportedException(
+        'ffmpeg 切片未产出有效 WAV 数据，请改用「选择本地音频」手动挑选',
+      );
+    }
+    return bytes;
   }
 
   /// 通过文件选择器读取用户自选的本地音频作为参考音。
