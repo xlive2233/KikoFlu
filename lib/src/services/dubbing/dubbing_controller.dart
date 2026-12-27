@@ -10,6 +10,7 @@ import '../../models/local_tts_backend.dart';
 import '../../models/tts_provider.dart';
 import '../../providers/tts_settings_provider.dart';
 import 'dubbing_player.dart';
+import 'dubbing_segment_builder.dart';
 import 'local_pokka_engine.dart';
 import 'local_tts_engine.dart';
 import 'reference_voice_extractor.dart';
@@ -197,6 +198,22 @@ class DubbingController extends StateNotifier<DubbingState> {
   String? _trackId;
   AudioTrack? _currentTrack;
   bool _disposed = false;
+
+  /// 相邻短字幕合并出的配音段缓存；歌词刷新后重建，仅用于本地 Pokka 路径分段合成。
+  List<DubbingSegment> _segments = const [];
+  final DubbingSegmentBuilder _segmentBuilder = const DubbingSegmentBuilder();
+
+  /// 当前正在合成/播放的合并段；null 表示单行兜底或尚未进入段。
+  DubbingSegment? _activeSegment;
+
+  /// 当前合并段是否已经收到完成事件；结束后不允许在同一时间范围内重复触发。
+  bool _segmentFinished = false;
+
+  /// 本次合成是否使用了合并文本（用于失败后回退单句）。
+  bool _activeIsMerged = false;
+
+  /// 合并段失败回退单句是否已尝试过（防无限循环）。
+  bool _segmentFallbackTried = false;
 
   /// 整个配音会话是否处于开启状态（关闭/失败后为 false）。
   bool _sessionEnabled = false;
@@ -409,6 +426,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _translatedLyrics = translatedLyrics;
     _preferTranslated = preferTranslated;
     _lyricsLoadCompleted = loadCompleted;
+    _rebuildSegments();
 
     if (_sessionEnabled && _useLocal && _localSessionActive) {
       if (_displayLyrics.isEmpty) {
@@ -572,9 +590,14 @@ class DubbingController extends StateNotifier<DubbingState> {
     _provisioningToken = null;
     _activeIndex = null;
     _activeSegmentId = null;
+    _activeSegment = null;
+    _segmentFinished = false;
+    _activeIsMerged = false;
+    _segmentFallbackTried = false;
     _localVoice = null;
     _displayLyrics = const [];
     _translatedLyrics = null;
+    _segments = const [];
     _lyricsLoadCompleted = false;
     _skippedNoLyrics = false;
 
@@ -642,6 +665,10 @@ class DubbingController extends StateNotifier<DubbingState> {
     _provisioningToken = null;
     _activeIndex = null;
     _activeSegmentId = null;
+    _activeSegment = null;
+    _segmentFinished = false;
+    _activeIsMerged = false;
+    _segmentFallbackTried = false;
     _seekPending = false;
     _cancelSeekTimer();
     _stopLocalOutput();
@@ -783,6 +810,8 @@ class DubbingController extends StateNotifier<DubbingState> {
       if (_activeIndex != null || _activeSegmentId != null) {
         _stopLocalOutput();
         _activeIndex = null;
+        _activeSegment = null;
+        _segmentFinished = false;
         state = const DubbingState(status: DubbingStatus.idle);
       } else if (state.status != DubbingStatus.idle &&
           state.status != DubbingStatus.paused) {
@@ -791,20 +820,44 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
 
+    final segment = _segmentContaining(index);
+
+    // 同一段仍处于激活或已结束：只更新字幕高亮行跟随原时间轴，不重启合成，
+    // 避免段内逐行再次触发 engine.speak 造成重复合成/重读。
+    if (segment != null &&
+        _activeSegment != null &&
+        segment.startIndex == _activeSegment!.startIndex &&
+        segment.endIndex == _activeSegment!.endIndex) {
+      _activeIndex = index;
+      state = state.copyWith(activeLineIndex: index);
+      if (_segmentFinished) {
+        // 段已结束：不允许再次进入合成，等待位置离开本段时间范围。
+      }
+      return;
+    }
+
     if (!force && index == _activeIndex) return;
-    _enterLocalLine(index);
+    // 仅自然从段首进入（或 seek 回到段首）时使用整段合并文本；
+    // 由 seek / force 进入段中某一行时，回退只合成当前单行。
+    final allowMerged = segment != null && index == segment.startIndex;
+    _enterLocalLine(index, allowMerged: allowMerged);
   }
 
-  void _enterLocalLine(int index) {
+  void _enterLocalLine(int index, {bool allowMerged = true}) {
     final voice = _localVoice;
     if (voice == null) return;
-    final text = _resolveText(index);
+    final segment = _segmentContaining(index);
+    final useMerged = segment != null && allowMerged && index == segment.startIndex;
+    final text = useMerged ? segment.mergedText : _resolveText(index);
     final generation = ++_generation;
     _activeIndex = index;
     final segmentId = 'local-${_trackId ?? 'track'}-$index-$generation';
     if (text == null) {
       _stopLocalOutput();
       _activeIndex = null;
+      _activeSegment = null;
+      _segmentFinished = false;
+      _activeIsMerged = false;
       state = DubbingState(
         status: DubbingStatus.idle,
         segmentId: segmentId,
@@ -814,7 +867,13 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
 
-    final prefetchTexts = _buildPrefetchTexts(index);
+    final prefetchTexts = useMerged
+        ? _buildPrefetchTexts(index, segment)
+        : _buildPrefetchTexts(index, null);
+    _activeSegment = useMerged ? segment : null;
+    _segmentFinished = false;
+    _activeIsMerged = useMerged;
+    _segmentFallbackTried = false;
     _activeSegmentId = segmentId;
     state = DubbingState(
       status: DubbingStatus.synthesizing,
@@ -857,24 +916,64 @@ class DubbingController extends StateNotifier<DubbingState> {
           !_isEnabled) {
         return;
       }
-      _failLocal(_friendlyError(error, '本地合成启动失败'));
+      _handleLocalFailure(_friendlyError(error, '本地合成启动失败'));
     }
   }
 
-  List<String> _buildPrefetchTexts(int currentIndex) {
+  /// 本地合成失败处理：合并段先回退当前行单句合成一次；单句再失败才关闭整首配音。
+  void _handleLocalFailure(String message) {
+    if (_activeIsMerged && !_segmentFallbackTried && _activeIndex != null) {
+      _segmentFallbackTried = true;
+      final fallbackIndex = _activeIndex!;
+      _stopLocalOutput();
+      _enterLocalLine(fallbackIndex, allowMerged: false);
+      return;
+    }
+    _failLocal(message);
+  }
+
+  List<String> _buildPrefetchTexts(int currentIndex, DubbingSegment? currentSegment) {
     final raw = _settings?.prefetchAhead ?? 2;
     if (raw <= 0) return const <String>[];
     final count = raw < 2 ? 2 : raw;
     final texts = <String>[];
-    for (
-      var j = currentIndex + 1;
-      j < _displayLyrics.length && texts.length < count && texts.length < 4;
-      j++
-    ) {
-      final next = _resolveText(j);
-      if (next != null && next.isNotEmpty) texts.add(next);
+    // 未形成合并段（单行兜底）时沿用逐句预取；已有合并段时预取后续整段的合成文本。
+    if (currentSegment == null) {
+      for (
+        var j = currentIndex + 1;
+        j < _displayLyrics.length && texts.length < count && texts.length < 4;
+        j++
+      ) {
+        final next = _resolveText(j);
+        if (next != null && next.isNotEmpty) texts.add(next);
+      }
+      return texts;
+    }
+    for (final segment in _segments) {
+      if (segment.startIndex <= currentSegment.endIndex) continue;
+      texts.add(segment.mergedText);
+      if (texts.length >= count || texts.length >= 4) break;
     }
     return texts;
+  }
+
+  /// 按当前字幕列表重建合并段缓存；歌词为空时清空。
+  void _rebuildSegments() {
+    _activeSegment = null;
+    _segmentFinished = false;
+    if (_displayLyrics.isEmpty) {
+      _segments = const [];
+      return;
+    }
+    _segments = _segmentBuilder.build(_displayLyrics, _resolveText);
+  }
+
+  /// 查找包含指定字幕行下标的合并段；未命中返回 null（单行兜底路径）。
+  DubbingSegment? _segmentContaining(int index) {
+    for (final segment in _segments) {
+      if (segment.contains(index)) return segment;
+    }
+    return null;
   }
 
   void _onLocalEvent(LocalUtteranceEvent event) {
@@ -897,6 +996,8 @@ class DubbingController extends StateNotifier<DubbingState> {
     if (event is LocalUtteranceDone) {
       if (event.utteranceId == _activeSegmentId) {
         _activeSegmentId = null;
+        // 保留 _activeSegment 引用用于阻止段内重复触发；finished 标记段已结束。
+        _segmentFinished = true;
         if (_isEnabled) {
           state = DubbingState(
             status: DubbingStatus.idle,
@@ -910,7 +1011,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
     if (event is LocalUtteranceError) {
       if (event.utteranceId == _activeSegmentId) {
-        _failLocal('本地配音失败：${event.message}');
+        _handleLocalFailure('本地配音失败：${event.message}');
       }
     }
   }
@@ -982,6 +1083,8 @@ class DubbingController extends StateNotifier<DubbingState> {
   void _stopLocalOutput() {
     _generation++;
     _activeSegmentId = null;
+    _activeSegment = null;
+    _segmentFinished = false;
     final engine = _localEngine;
     if (engine != null) {
       unawaited(engine.stop());

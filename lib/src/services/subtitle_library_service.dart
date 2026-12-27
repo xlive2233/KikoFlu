@@ -200,6 +200,38 @@ class SubtitleLibraryService {
         );
         return folders;
       });
+
+  /// 列出外部来源目录（Android SAF 缓存目录或本地绝对路径）下的子文件夹。
+  ///
+  /// 与 [getSubFolders] 的区别：这里不经过字幕库路径解析/符号链接校验，直接按
+  /// 文件系统列举，供“选择多层子目录导入”的浏览对话框使用。返回项的 `path` 是
+  /// 可继续浏览的完整路径，`relative` 是相对来源根目录的层级组件列表。
+  static Future<List<Map<String, dynamic>>> getExternalSubFolders(
+    String rootPath,
+    String parentPath,
+  ) async {
+    final parent = parentPath.isEmpty || parentPath == rootPath
+        ? rootPath
+        : parentPath;
+    final dir = Directory(parent);
+    if (!await dir.exists()) return const [];
+    final folders = <Map<String, dynamic>>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final name = p.basename(entity.path);
+      if (name.startsWith('.kikoflu-')) continue;
+      final relative = p.split(p.relative(entity.path, from: rootPath));
+      folders.add(<String, dynamic>{
+        'name': name,
+        'path': entity.path,
+        'relative': relative,
+      });
+    }
+    folders.sort(
+      (a, b) => (a['name'] as String).compareTo(b['name'] as String),
+    );
+    return folders;
+  }
   @Deprecated('Use getSubFolders for lazy loading instead')
   static Future<List<Map<String, dynamic>>> getAvailableFolders() async {
     final root = await getSubtitleLibraryDirectory();
@@ -259,8 +291,14 @@ class SubtitleLibraryService {
     }
   }
 
+  /// 导入一个文件夹（或其下的多层子目录）。
+  ///
+  /// [relativePrefix] 仅用于 Android SAF：原生选择根目录后，用户在应用内继续
+  /// 浏览/输入到某一级子目录时，把上层相对层级传给导入器，使库内目录结构保留
+  /// 所选子目录的完整路径。桌面等平台由系统目录选择器直接给出绝对路径。
   static Future<ImportResult> importFolder({
     void Function(int)? onProgress,
+    List<String> relativePrefix = const [],
   }) async {
     AndroidSubtitleDirectorySelection? android;
     try {
@@ -268,6 +306,9 @@ class SubtitleLibraryService {
       if (Platform.isAndroid) {
         android = await _androidPicker.pick(allowedExtensions: _extensions);
         path = android?.path;
+        if (android != null) {
+          relativePrefix = android.relativePrefix;
+        }
       } else {
         path = await FilePicker.platform.getDirectoryPath();
       }
@@ -283,7 +324,10 @@ class SubtitleLibraryService {
           return const ImportResult(status: SubtitleImportStatus.invalidSource);
         }
         final importer = SubtitleLibraryImport(s, onProgress: onProgress);
-        await importer.folder(s.fs.directory(path));
+        await importer.folder(
+          Directory(path),
+          relativePrefix: relativePrefix,
+        );
         _cacheUpdateController.add(null);
         return _result(
           importer.imported,
