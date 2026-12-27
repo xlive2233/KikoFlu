@@ -1018,6 +1018,11 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
               color = colorScheme.error;
               label = '配音：${dubbingState.errorMessage ?? '出错'}';
               break;
+            case DubbingStatus.skipped:
+              icon = Icons.info_outline;
+              color = Colors.blueGrey;
+              label = '配音：无字幕，已跳过';
+              break;
             case DubbingStatus.disabled:
             case DubbingStatus.idle:
               if (dubbingState.reason != DubbingBlockReason.none) {
@@ -1034,7 +1039,8 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
         }
         final tooltip = (message != null &&
                 (dubbingState.status == DubbingStatus.preparing ||
-                    dubbingState.status == DubbingStatus.cloning))
+                    dubbingState.status == DubbingStatus.cloning ||
+                    dubbingState.status == DubbingStatus.skipped))
             ? '$label\n$message'
             : label;
 
@@ -1097,14 +1103,20 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
         final dubbingState = ref.watch(dubbingStateProvider);
         if (!settings.dubbingEnabled) return const SizedBox.shrink();
         final status = dubbingState.status;
+        final skipped = status == DubbingStatus.skipped;
         if (status != DubbingStatus.preparing &&
-            status != DubbingStatus.cloning) {
+            status != DubbingStatus.cloning &&
+            !skipped) {
           return const SizedBox.shrink();
         }
         final colorScheme = Theme.of(context).colorScheme;
         final progress = dubbingState.progress;
         final message = dubbingState.progressMessage ??
-            (status == DubbingStatus.cloning ? '正在克隆本地音色…' : '正在准备本地语音模型…');
+            (skipped
+                ? '当前音频无字幕，已跳过'
+                : status == DubbingStatus.cloning
+                    ? '正在克隆本地音色…'
+                    : '正在准备本地语音模型…');
         return Positioned(
           top: 56,
           left: 16,
@@ -1125,15 +1137,22 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
               ),
               child: Row(
                 children: [
-                  SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      value: progress,
-                      color: Colors.orange,
+                  if (skipped)
+                    const Icon(
+                      Icons.info_outline,
+                      size: 22,
+                      color: Colors.blueGrey,
+                    )
+                  else
+                    SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        value: progress,
+                        color: Colors.orange,
+                      ),
                     ),
-                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -1143,7 +1162,7 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
-                  if (progress != null)
+                  if (!skipped && progress != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 8),
                       child: Text(

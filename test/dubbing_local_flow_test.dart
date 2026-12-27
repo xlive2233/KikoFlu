@@ -180,11 +180,13 @@ void main() {
 
     expect(controller.state.status, DubbingStatus.preparing);
     expect(engine.ensureCalls, 1);
-    expect(duckValues, contains(0.25));
+    // 模型仍在准备时不提前压低原声；真正进入克隆/播放阶段才压低。
+    expect(duckValues, isEmpty);
     expect(restoreCalls, 0);
 
     engineEnsureGate.complete();
     await tester.pump();
+    expect(duckValues, contains(0.25));
     expect(controller.state.status, DubbingStatus.cloning);
     expect(engine.provisionCalls, 1);
     expect(engine.provisionedTracks.single.hash, 'h1');
@@ -466,14 +468,65 @@ void main() {
     expect(controller.state.status, DubbingStatus.synthesizing);
   });
 
-  testWidgets('等待字幕超时：15 秒后明确报错并自动终止，不无限挂起', (tester) async {
+  testWidgets('歌词加载完成但为空：静默跳过当前音频，不报错不关开关，切到有字幕下一首自动恢复', (tester) async {
     final engine = _FakeLocalEngine();
     final errors = <String>[];
+    final duckValues = <double>[];
     var restoreCalls = 0;
     final controller = DubbingController(
       player: _FakePlayer(),
       localEngine: engine,
-      duckOriginalVolume: (_) {},
+      duckOriginalVolume: duckValues.add,
+      restoreOriginalVolume: () => restoreCalls++,
+      onFatalError: errors.add,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    // 歌词已加载完成，但结果为空：当前音频没有字幕。
+    controller.onLyricsChanged(const [], null, true, loadCompleted: true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.skipped);
+    expect(controller.state.progressMessage, '当前音频无字幕，已跳过');
+    expect(controller.state.errorMessage, isNull);
+    expect(errors, isEmpty);
+    expect(restoreCalls, 1);
+    expect(duckValues, isEmpty);
+    expect(engine.provisionCalls, 0);
+    expect(engine.speakCalls, 0);
+
+    // 切到有字幕的下一首：继续自动克隆和配音，不需要重新打开总开关。
+    controller.onTrackChanged('h2', _track(id: 't2', hash: 'h2'));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.preparing);
+    controller.onLyricsChanged(
+      [_line('下一首字幕', 0, 4000)],
+      null,
+      true,
+      loadCompleted: true,
+    );
+    controller.onPosition(const Duration(milliseconds: 500));
+    await tester.pump();
+
+    expect(errors, isEmpty);
+    expect(engine.provisionCalls, 1);
+    expect(engine.provisionedTracks.last.hash, 'h2');
+    expect(engine.spokenTexts, ['下一首字幕']);
+    expect(controller.state.status, DubbingStatus.synthesizing);
+    expect(duckValues, contains(0.25));
+  });
+
+  testWidgets('等待字幕超时：静默跳过，不报错、不关开关、恢复原声，不无限挂起', (tester) async {
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    final duckValues = <double>[];
+    var restoreCalls = 0;
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+      duckOriginalVolume: duckValues.add,
       restoreOriginalVolume: () => restoreCalls++,
       onFatalError: errors.add,
     );
@@ -485,15 +538,102 @@ void main() {
     expect(controller.state.progressMessage, contains('等待字幕'));
     expect(controller.state.progressMessage, contains('最多等待 15 秒'));
     expect(engine.provisionCalls, 0);
+    // 等待字幕阶段也不压低原声。
+    expect(duckValues, isEmpty);
 
     await tester.pump(const Duration(milliseconds: 15000));
     await tester.pump();
 
-    expect(controller.state.status, DubbingStatus.error);
-    expect(controller.state.errorMessage, contains('等待字幕超时（15 秒）'));
-    expect(errors.single, contains('等待字幕超时'));
+    expect(controller.state.status, DubbingStatus.skipped);
+    expect(controller.state.progressMessage, '当前音频无字幕，已跳过');
+    expect(controller.state.errorMessage, isNull);
+    expect(errors, isEmpty);
+    expect(restoreCalls, 1);
+    expect(duckValues, isEmpty);
+    expect(engine.provisionCalls, 0);
+
+    // 字幕超时跳过后若又有新曲字幕，仍可自动恢复。
+    controller.onTrackChanged('h2', _track(id: 't2', hash: 'h2'));
+    controller.onLyricsChanged(
+      [_line('超时后新曲字幕', 0, 4000)],
+      null,
+      true,
+      loadCompleted: true,
+    );
+    controller.onPosition(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(errors, isEmpty);
+    expect(engine.provisionCalls, 1);
+    expect(engine.spokenTexts, ['超时后新曲字幕']);
+    expect(controller.state.status, DubbingStatus.synthesizing);
+  });
+
+  testWidgets('初始化时字幕已加载为空：开启配音立即静默跳过，不进入无限等待', (tester) async {
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    final duckValues = <double>[];
+    var restoreCalls = 0;
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+      duckOriginalVolume: duckValues.add,
+      restoreOriginalVolume: () => restoreCalls++,
+      onFatalError: errors.add,
+    );
+
+    final emptyLyricState = LyricState(lyrics: []);
+    initializeDubbingController(
+      controller: controller,
+      track: _track(id: 't1', hash: 'h1'),
+      lyricState: emptyLyricState,
+      position: const Duration(milliseconds: 1000),
+      isPlaying: true,
+      settings: _localSettings(enabled: true),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.skipped);
+    expect(controller.state.progressMessage, '当前音频无字幕，已跳过');
+    expect(controller.state.errorMessage, isNull);
+    expect(controller.state.progressMessage, isNot(contains('正在等待字幕')));
+    expect(errors, isEmpty);
+    expect(duckValues, isEmpty);
     expect(restoreCalls, 1);
     expect(engine.provisionCalls, 0);
+  });
+
+  testWidgets('无字幕跳过后同曲字幕延迟到达：自动恢复克隆和配音', (tester) async {
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    final duckValues = <double>[];
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+      duckOriginalVolume: duckValues.add,
+      onFatalError: errors.add,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.onLyricsChanged(const [], null, true, loadCompleted: true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.skipped);
+    expect(duckValues, isEmpty);
+
+    controller.onLyricsChanged(
+      [_line('延迟到达字幕', 0, 4000)],
+      null,
+      true,
+      loadCompleted: true,
+    );
+    await tester.pump();
+    expect(errors, isEmpty);
+    expect(engine.provisionCalls, 1);
+    expect(engine.spokenTexts, ['延迟到达字幕']);
+    expect(controller.state.status, DubbingStatus.synthesizing);
+    expect(duckValues, contains(0.25));
   });
 
   testWidgets('切歌后立即开启配音：等新曲字幕落地再克隆，不用旧曲字幕卡住', (tester) async {

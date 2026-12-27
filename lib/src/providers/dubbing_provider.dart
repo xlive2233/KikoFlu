@@ -95,11 +95,15 @@ void initializeDubbingController({
   required TtsSettings settings,
 }) {
   controller.onTrackChanged(track?.hash ?? track?.id, track);
-  if (!lyricState.isLoading) {
+  if (lyricState.isLoading) {
+    controller.onLyricsLoading();
+  } else {
+    // 此时是最终字幕状态（可能为空）：明确告知已加载完成，空字幕立即静默跳过。
     controller.onLyricsChanged(
       lyricState.displayLyrics,
       lyricState.translatedLyrics,
       settings.preferTranslatedText,
+      loadCompleted: true,
     );
   }
   if (position != null) controller.onPosition(position);
@@ -193,6 +197,7 @@ final dubbingControllerProvider =
                 currentLyrics.displayLyrics,
                 currentLyrics.translatedLyrics,
                 ref.read(ttsSettingsProvider).preferTranslatedText,
+                loadCompleted: true,
               );
             }
           }
@@ -202,11 +207,15 @@ final dubbingControllerProvider =
       ref.listen<LyricState>(lyricControllerProvider, (_, next) {
         // 切歌加载期间 LyricState.isLoading=true 会保留旧曲字幕；
         // 跳过加载中状态，等新曲字幕真正落地后再灌给配音控制器，避免用旧字幕切新音频。
-        if (next.isLoading) return;
+        if (next.isLoading) {
+          controller.onLyricsLoading();
+          return;
+        }
         controller.onLyricsChanged(
           next.displayLyrics,
           next.translatedLyrics,
           ref.read(ttsSettingsProvider).preferTranslatedText,
+          loadCompleted: true,
         );
       });
 

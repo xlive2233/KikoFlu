@@ -24,6 +24,9 @@ enum DubbingStatus {
   playing,
   paused,
   error,
+
+  /// 当前音频没有字幕，已静默跳过（不报错、不关总开关、保持原声）。
+  skipped,
 }
 
 /// 配音不可用或合成失败的具体原因，便于播放页给出简短可读提示。
@@ -180,6 +183,12 @@ class DubbingController extends StateNotifier<DubbingState> {
   List<LyricLine>? _translatedLyrics;
   bool _preferTranslated = true;
 
+  /// 当前曲目的字幕是否已经加载完成（即使结果为空也算完成）。
+  bool _lyricsLoadCompleted = false;
+
+  /// 当前音频因无字幕被静默跳过；保留会话开启，切到有字幕的下一首可自动恢复。
+  bool _skippedNoLyrics = false;
+
   int? _activeIndex;
   int _generation = 0;
   Duration _lastPosition = Duration.zero;
@@ -293,7 +302,10 @@ class DubbingController extends StateNotifier<DubbingState> {
         _restartLocalSession();
         return;
       }
-      _duck();
+      // 无字幕跳过或模型准备阶段不压低原声；只有已经在克隆/播放时才刷新压低音量。
+      if (_localVoice != null || _provisioningToken != null) {
+        _duck();
+      }
       return;
     }
 
@@ -367,12 +379,22 @@ class DubbingController extends StateNotifier<DubbingState> {
   bool _isUsableProfile(TtsVoiceProfile profile) =>
       _normalizeVoiceId(profile.remoteVoiceId) != null;
 
+  /// 字幕重新进入加载中（例如切歌或手动刷新），清掉“已加载完成”标记。
+  void onLyricsLoading() {
+    if (_disposed) return;
+    _lyricsLoadCompleted = false;
+  }
+
   /// 字幕列表更新（displayLyrics 已套时间轴偏移；译文平行列表）。
+  ///
+  /// [loadCompleted] 为 true 表示本次是加载完成后的最终字幕状态；
+  /// 若此时列表为空，则视为“当前音频没有字幕”，立即静默跳过（不报错、不关总开关）。
   void onLyricsChanged(
     List<LyricLine> displayLyrics,
     List<LyricLine>? translatedLyrics,
-    bool preferTranslated,
-  ) {
+    bool preferTranslated, {
+    bool loadCompleted = false,
+  }) {
     final unchanged =
         _sameLyricLines(_displayLyrics, displayLyrics) &&
         _sameLyricLines(_translatedLyrics, translatedLyrics) &&
@@ -380,8 +402,27 @@ class DubbingController extends StateNotifier<DubbingState> {
     _displayLyrics = displayLyrics;
     _translatedLyrics = translatedLyrics;
     _preferTranslated = preferTranslated;
+    _lyricsLoadCompleted = loadCompleted;
 
     if (_sessionEnabled && _useLocal && _localSessionActive) {
+      if (_displayLyrics.isEmpty) {
+        if (loadCompleted) {
+          // 歌词加载完成但结果为空：静默跳过当前音频，原声保持正常。
+          _skipLocalNoLyrics();
+          return;
+        }
+        if (_localVoice == null &&
+            (!unchanged || _provisionRetryTimer == null)) {
+          unawaited(_provisionLocalVoice(_localSessionToken));
+        }
+        return;
+      }
+      if (_skippedNoLyrics) {
+        // 跳过之后又拿到了可用字幕（可能是本曲字幕延迟到达），自动恢复克隆与配音。
+        _skippedNoLyrics = false;
+        _startLocalSession();
+        return;
+      }
       if (_localVoice == null) {
         // 翻译进度等重复字幕回调不要反复打断等待；若此前确实未被唤醒，这里补一次触发。
         if (!unchanged || _provisionRetryTimer == null) {
@@ -527,6 +568,8 @@ class DubbingController extends StateNotifier<DubbingState> {
     _localVoice = null;
     _displayLyrics = const [];
     _translatedLyrics = null;
+    _lyricsLoadCompleted = false;
+    _skippedNoLyrics = false;
 
     if (!_sessionEnabled) {
       _stopLocalOutput();
@@ -536,10 +579,10 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
 
     if (_useLocal) {
-      // 切歌继续配音：保持原声静音到新音频音色就绪，重新自动克隆。
+      // 切歌继续配音：先不压低原声，等新音频有字幕并开始克隆时再压低；
+      // 若新音频无字幕则保持原声正常播放。
       _stopLocalOutput();
       _localSessionActive = true;
-      _duck();
       final token = ++_localSessionToken;
       _activeLocalBackend = _settings?.localBackend;
       state = const DubbingState(
@@ -585,6 +628,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _cancelProvisionWait();
     _preparingToken = null;
     _localSessionActive = true;
+    _skippedNoLyrics = false;
     _localVoice = null;
     _provisioningToken = null;
     _activeIndex = null;
@@ -592,7 +636,6 @@ class DubbingController extends StateNotifier<DubbingState> {
     _seekPending = false;
     _cancelSeekTimer();
     _stopLocalOutput();
-    _duck();
     final token = ++_localSessionToken;
     _activeLocalBackend = _settings?.localBackend;
     state = const DubbingState(
@@ -647,13 +690,20 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     if (_displayLyrics.isEmpty) {
+      if (_lyricsLoadCompleted) {
+        // 歌词已加载完成但为空：静默跳过，不再等 15 秒，也不报错。
+        _skipLocalNoLyrics();
+        return;
+      }
       _waitForProvisionInput(token, forTrack: false);
       return;
     }
-    // 音频与字幕都已就绪，进入真正的模型克隆流程，清掉等待计时。
+    // 音频与字幕都已就绪，进入真正的模型克隆流程，清掉等待计时；
+    // 只有真正要克隆/播放时才开始压低原声，无字幕期间保持原声正常音量。
     _cancelProvisionWait();
     final engine = _localEngine!;
     _provisioningToken = token;
+    _duck();
     state = const DubbingState(
       status: DubbingStatus.preparing,
       progressMessage: '正在自动准备本地音色…',
@@ -929,6 +979,35 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
   }
 
+  /// 当前音频无字幕时静默跳过：
+  /// - 不调用 [_failLocal]，不弹“中文配音已停止”，不关闭配音总开关；
+  /// - 恢复原声音量，状态标记为 [DubbingStatus.skipped]（非错误红字）；
+  /// - 保留本地会话开启，切到有字幕的下一首或字幕延迟到达时可自动继续。
+  void _skipLocalNoLyrics([String message = '当前音频无字幕，已跳过']) {
+    if (_disposed) return;
+    // 同一曲目重复收到空字幕（例如 currentTrackProvider 刷新）时保持幂等，
+    // 不要反复停止输出/恢复音量。
+    if (_skippedNoLyrics && state.status == DubbingStatus.skipped) return;
+    _cancelProvisionWait();
+    _preparingToken = null;
+    _localSessionToken++;
+    _provisioningToken = null;
+    _cancelSeekTimer();
+    _seekPending = false;
+    _stopLocalOutput();
+    _stopLegacyOutput();
+    _localVoice = null;
+    _activeIndex = null;
+    _activeSegmentId = null;
+    _skippedNoLyrics = true;
+    _localSessionActive = true;
+    restoreOriginalVolume?.call();
+    state = DubbingState(
+      status: DubbingStatus.skipped,
+      progressMessage: message,
+    );
+  }
+
   void _failLocal(String message) {
     if (_disposed) return;
     _cancelProvisionWait();
@@ -936,6 +1015,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _localSessionToken++;
     _localSessionActive = false;
     _sessionEnabled = false;
+    _skippedNoLyrics = false;
     _provisioningToken = null;
     _cancelSeekTimer();
     _seekPending = false;
@@ -971,6 +1051,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _preparingToken = null;
     _localSessionToken++;
     _localSessionActive = false;
+    _skippedNoLyrics = false;
     _provisioningToken = null;
     _cancelSeekTimer();
     _seekPending = false;
@@ -999,13 +1080,17 @@ class DubbingController extends StateNotifier<DubbingState> {
   }
 
   /// 等待音频信息/字幕时的定时重试与超时兜底。
-  /// 等待期间每 500ms 重试一次；超时后走 [_failLocal] 明确报错并自动关闭，
-  /// 不允许状态机无限停在 preparing。
+  /// 等待期间每 500ms 重试一次；等字幕超时则按“当前音频无字幕”静默跳过，
+  /// 不报错、不关总开关、恢复原声；等音频信息超时仍按异常处理。
   void _waitForProvisionInput(int token, {required bool forTrack}) {
     if (!_isLocalTokenValid(token)) return;
     if (!forTrack && _displayLyrics.isNotEmpty) {
       _cancelProvisionWait();
       unawaited(_provisionLocalVoice(token));
+      return;
+    }
+    if (!forTrack && _lyricsLoadCompleted && _displayLyrics.isEmpty) {
+      _skipLocalNoLyrics();
       return;
     }
     if (forTrack && _currentTrack != null) {
@@ -1020,11 +1105,12 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
     final maxTicks = forTrack ? _waitTrackMaxTicks : _waitLyricsMaxTicks;
     if (_provisionWaitTicks >= maxTicks) {
-      _failLocal(
-        forTrack
-            ? '等待音频信息超时（8 秒）：未收到当前播放音频，无法自动克隆音色'
-            : '等待字幕超时（15 秒）：没有收到可用歌词/字幕，无法自动克隆音色。请确认页面已加载歌词后重新开启中文配音',
-      );
+      if (forTrack) {
+        _failLocal('等待音频信息超时（8 秒）：未收到当前播放音频，无法自动克隆音色');
+      } else {
+        // 等字幕超时同样视为当前音频无字幕：静默跳过，不报错、不关开关。
+        _skipLocalNoLyrics();
+      }
       return;
     }
     if (forTrack) {
