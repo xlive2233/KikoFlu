@@ -36,6 +36,79 @@ fn throw_error(env: &mut JNIEnv, message: impl AsRef<str>) {
     let _ = env.throw_new("java/lang/RuntimeException", message.as_ref());
 }
 
+/// 把 Java String 对象转成 Rust String；独立函数确保 JavaStr 临时引用
+/// 在 JString 局部引用释放前完成所有权拷贝。
+fn jstring_to_rust<'local>(env: &mut JNIEnv<'local>, obj: JObject<'local>) -> Option<String> {
+    let jstr = JString::from(obj);
+    let result = match env.get_string(&jstr) {
+        Ok(value) => Some(value.into()),
+        Err(_) => None,
+    };
+    result
+}
+
+/// 取出并清理当前线程挂起的 Java 异常，返回完整 Java 异常栈文本。
+/// 仅用于把 JNI 回调失败的真实原因（例如 R8 改名导致的 NoSuchMethodError）
+/// 原样暴露给 Kotlin / 日志；调用后 JNI 异常状态已清理。
+fn take_pending_java_exception(env: &mut JNIEnv) -> Option<String> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    let throwable = match env.exception_occurred() {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.exception_clear();
+            return Some(format!("读取 Java 异常失败：{error}"));
+        }
+    };
+    let _ = env.exception_clear();
+
+    let mut details: Option<String> = None;
+    if let Ok(log_class) = env.find_class("android/util/Log") {
+        if let Ok(value) = env.call_static_method(
+            &log_class,
+            "getStackTraceString",
+            "(Ljava/lang/Throwable;)Ljava/lang/String;",
+            &[JValue::Object(&throwable)],
+        ) {
+            if let Ok(obj) = value.l() {
+                if let Some(rendered) = jstring_to_rust(env, obj) {
+                    if !rendered.trim().is_empty() {
+                        details = Some(rendered);
+                    }
+                }
+            }
+        }
+    }
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    if details.is_none() {
+        if let Ok(value) = env.call_method(
+            &throwable,
+            "toString",
+            "()Ljava/lang/String;",
+            &[],
+        ) {
+            if let Ok(obj) = value.l() {
+                if let Some(rendered) = jstring_to_rust(env, obj) {
+                    details = Some(rendered);
+                }
+            }
+        }
+    }
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    let text = details.unwrap_or_else(|| "未知 Java 异常".to_string());
+    let trimmed = text.trim();
+    let mut out: String = trimmed.chars().take(1600).collect();
+    if trimmed.chars().count() > 1600 {
+        out.push('…');
+    }
+    Some(out)
+}
+
 /// 把 `frames × 32` 的潜变量序列化为 PKV1：`magic(4) + frames(u32 LE) + floats(u32 LE) + f32 LE`。
 fn serialize_voice(frames: usize, latents: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + latents.len() * 4);
@@ -267,29 +340,49 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
                     match env.new_float_array(pcm.len() as i32) {
                         Ok(array) => {
                             if let Err(error) = env.set_float_array_region(&array, 0, pcm) {
+                                // 失败路径也必须释放本次分配创建的局部引用。
+                                let _ = env.delete_local_ref(JObject::from(array));
                                 last_error = Some(format!("返回合成音频块失败：{error}"));
                                 return false;
                             }
                             let array_obj = JObject::from(array);
-                            match env.call_method(
+                            let outcome = match env.call_method(
                                 &callback,
                                 "onNativeChunk",
                                 "([F)Z",
                                 &[JValue::Object(&array_obj)],
                             ) {
                                 Ok(value) => match value.z() {
-                                    Ok(true) => true,
-                                    Ok(false) => {
-                                        segment_cancelled = true;
-                                        false
-                                    }
+                                    Ok(true) => Ok(true),
+                                    Ok(false) => Ok(false),
                                     Err(error) => {
-                                        last_error = Some(format!("读取回调取消标志失败：{error}"));
-                                        false
+                                        Err(format!("读取回调取消标志失败：{error}"))
                                     }
                                 },
                                 Err(error) => {
-                                    last_error = Some(format!("回调播放端失败：{error}"));
+                                    // 关键：call_method 失败时会留下挂起的 Java 异常。
+                                    // 先取出完整异常栈并清理异常状态，再释放 float[] 局部引用。
+                                    let stack = take_pending_java_exception(&mut env);
+                                    let detail = match stack {
+                                        Some(stack) => {
+                                            format!("{error}；Java 异常栈：{stack}")
+                                        }
+                                        None => format!("{error}"),
+                                    };
+                                    Err(format!("回调播放端失败：{detail}"))
+                                }
+                            };
+                            // 每个合成块创建的 float[] 局部引用必须在回调后立即释放，
+                            // 否则长句连续合成时局部引用表会持续增长并溢出。
+                            let _ = env.delete_local_ref(array_obj);
+                            match outcome {
+                                Ok(true) => true,
+                                Ok(false) => {
+                                    segment_cancelled = true;
+                                    false
+                                }
+                                Err(error) => {
+                                    last_error = Some(error);
                                     false
                                 }
                             }

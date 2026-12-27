@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../models/audio_track.dart';
 import '../../models/lyric/lyric_line.dart';
+import '../storage_service.dart';
 import 'local_tts_engine.dart';
 import 'local_voice_cache.dart';
 import 'local_voice_provisioner.dart';
@@ -51,6 +52,20 @@ class PokkaMiniEngine implements LocalTtsEngine {
       extractor: _extractor,
       ensureLocalAudio: ensureLocalAudio,
       encodeVoice: encodeVoice,
+      sliceRemoteAudio: _sliceRemoteReference,
+    );
+  }
+
+  Future<Float32List> _sliceRemoteReference({
+    required AudioTrack track,
+    required int startMs,
+    required int endMs,
+  }) {
+    return _extractor.extractPcm24kRemote(
+      url: track.url,
+      headers: StorageService.serverCookieHeaders,
+      startMs: startMs,
+      endMs: endMs,
     );
   }
 

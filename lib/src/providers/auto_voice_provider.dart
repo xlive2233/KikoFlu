@@ -13,7 +13,36 @@ import '../services/storage_service.dart';
 import '../utils/local_file_url.dart';
 import 'tts_settings_provider.dart';
 
-/// 默认本地音频获取实现：
+/// 快速定位已存在的本地音频（不触发网络下载，不等待整首音频）：
+/// - track.url 为本地文件 URL / 本地路径（或 track.sourcePath）且文件非空 → 返回；
+/// - 否则仅查 [CacheService] 已完成缓存；未命中立即返回 null。
+///
+/// 本地配音首用参考音切片专用：未命中时由原生 MediaExtractor 直接对远程 URL
+/// 按 HTTP Range 读取当前参考音附近数秒，绝不在准备阶段等待整首下载。
+Future<String?> defaultLocateLocalAudio(AudioTrack track) async {
+  final localFromUrl = LocalFileUrl.pathFromUrlOrPath(track.url);
+  final candidates = <String?>[
+    localFromUrl,
+    track.sourcePath,
+  ];
+  for (final candidate in candidates) {
+    final path = candidate?.trim();
+    if (path == null || path.isEmpty) continue;
+    final file = File(path);
+    if (await file.exists()) {
+      final length = await file.length();
+      if (length > 0) return path;
+    }
+  }
+  final cacheKey = track.hash?.trim().isNotEmpty == true
+      ? track.hash!.trim()
+      : 'trackid-${track.id}';
+  final cached = await CacheService.getCachedAudioFile(cacheKey);
+  if (cached != null && cached.trim().isNotEmpty) return cached;
+  return null;
+}
+
+/// 默认本地音频获取实现（旧 Fish 自动音色路径兼容保留）：
 /// - track.url 为本地文件 URL 或本地路径（track.sourcePath 存在亦可）且文件存在非空 → 返回该路径；
 /// - 否则先查 [CacheService] 缓存；命中返回；
 /// - 未命中：新建 Dio（携带服务器 Cookie 与合理超时），调用 CacheService.cacheAudioFile

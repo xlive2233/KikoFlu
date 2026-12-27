@@ -73,7 +73,7 @@ final localTtsEngineProvider = Provider<LocalTtsEngine?>((ref) {
   if (!Platform.isAndroid) return null;
   final engine = PokkaMiniEngine(
     modelManager: ref.watch(pokkaModelManagerProvider),
-    ensureLocalAudio: defaultEnsureLocalAudio,
+    ensureLocalAudio: defaultLocateLocalAudio,
   );
   ref.onDispose(() {
     engine.dispose();

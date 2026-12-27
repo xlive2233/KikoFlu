@@ -270,7 +270,7 @@ class ReferenceVoiceExtractor {
     }
     final Uint8List bytes;
     if (Platform.isAndroid) {
-      bytes = await _slicePcmViaChannel(path, startMs, endMs);
+      bytes = await _slicePcmViaChannel(path: path, startMs: startMs, endMs: endMs);
     } else if (Platform.isLinux) {
       bytes = await _slicePcmViaFfmpeg(path, startMs, endMs);
     } else {
@@ -278,6 +278,43 @@ class ReferenceVoiceExtractor {
         '当前平台不支持端内配音切片，请改用 Android 版',
       );
     }
+    return _decodePcm24k(bytes);
+  }
+
+  /// 直接从远程音频 URL 截取目标区间：Android 原生层把 URL 交给 MediaExtractor
+  /// 按需读取 HTTP Range，只取参考音附近的数据，不等待整首音频下载完成。
+  Future<Float32List> extractPcm24kRemote({
+    required String url,
+    Map<String, String> headers = const <String, String>{},
+    required int startMs,
+    required int endMs,
+  }) async {
+    final remote = url.trim();
+    if (remote.isEmpty) {
+      throw ReferenceExtractionUnsupportedException('当前曲目没有可用的音频地址');
+    }
+    if (endMs <= startMs) {
+      throw ReferenceExtractionUnsupportedException('参考音切片区间无效');
+    }
+    final Uint8List bytes;
+    if (Platform.isAndroid) {
+      bytes = await _slicePcmViaChannel(
+        url: remote,
+        headers: headers,
+        startMs: startMs,
+        endMs: endMs,
+      );
+    } else if (Platform.isLinux) {
+      bytes = await _slicePcmViaFfmpeg(remote, startMs, endMs);
+    } else {
+      throw ReferenceExtractionUnsupportedException(
+        '当前平台不支持端内配音切片，请改用 Android 版',
+      );
+    }
+    return _decodePcm24k(bytes);
+  }
+
+  Float32List _decodePcm24k(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length % 4 != 0) {
       throw ReferenceExtractionUnsupportedException('参考音切片未产出有效 PCM 数据');
     }
@@ -289,16 +326,20 @@ class ReferenceVoiceExtractor {
     return samples;
   }
 
-  Future<Uint8List> _slicePcmViaChannel(
-    String path,
-    int startMs,
-    int endMs,
-  ) async {
+  Future<Uint8List> _slicePcmViaChannel({
+    String? path,
+    String? url,
+    Map<String, String> headers = const <String, String>{},
+    required int startMs,
+    required int endMs,
+  }) async {
     try {
       final raw = await _channel.invokeMethod<dynamic>(
         'sliceAudioToPcm24k',
         <String, Object?>{
-          'path': path,
+          if (path != null) 'path': path,
+          if (url != null) 'url': url,
+          if (url != null) 'headers': headers,
           'startMs': startMs,
           'endMs': endMs,
         },

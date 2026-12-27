@@ -71,6 +71,11 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            // 保留 Pokka JNI 回调方法名与 native 入口，避免 R8 混淆 onNativeChunk。
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
         debug {
             signingConfig = if (hasReleaseKeystore) {

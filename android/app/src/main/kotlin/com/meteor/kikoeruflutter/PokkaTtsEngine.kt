@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -326,17 +327,23 @@ class PokkaTtsEngine(
             var total = 0
             val callback = object : PokkaStreamCallback {
                 override fun onNativeChunk(samples: FloatArray): Boolean {
-                    if (task.cancelRequested.get() || task.epoch != prefetchEpoch.get()) {
-                        return false
+                    try {
+                        if (task.cancelRequested.get() || task.epoch != prefetchEpoch.get()) {
+                            return false
+                        }
+                        pieces.add(samples)
+                        total += samples.size
+                        return true
+                    } catch (error: Throwable) {
+                        Log.e(TAG, "onNativeChunk 预取回调异常", error)
+                        throw error
                     }
-                    pieces.add(samples)
-                    total += samples.size
-                    return true
                 }
             }
             try {
                 PokkaNative.nativeSpeak(callback, task.voiceBytes, task.text, task.language)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                Log.w(TAG, "预取合成已中止：${error.message}", error)
                 return
             }
             if (task.cancelRequested.get() || task.epoch != prefetchEpoch.get() || total <= 0) {
@@ -361,15 +368,31 @@ class PokkaTtsEngine(
         }
 
         if (session == null) return
+        val speakStartMs = SystemClock.elapsedRealtime()
+        var firstChunkElapsedMs = -1L
+        var totalSamples = 0L
         val callback = object : PokkaStreamCallback {
             override fun onNativeChunk(samples: FloatArray): Boolean {
-                if (task.cancelRequested.get() || session.cancelled ||
-                    task.token != speechToken.get()
-                ) {
-                    return false
+                try {
+                    if (firstChunkElapsedMs < 0L) {
+                        firstChunkElapsedMs = SystemClock.elapsedRealtime() - speakStartMs
+                        Log.i(
+                            TAG,
+                            "Pokka 首块音频到达：${samples.size} samples，首块耗时 ${firstChunkElapsedMs}ms",
+                        )
+                    }
+                    if (task.cancelRequested.get() || session.cancelled ||
+                        task.token != speechToken.get()
+                    ) {
+                        return false
+                    }
+                    totalSamples += samples.size
+                    session.enqueueChunk(samples)
+                    return true
+                } catch (error: Throwable) {
+                    Log.e(TAG, "onNativeChunk 播放回调异常", error)
+                    throw error
                 }
-                session.enqueueChunk(samples)
-                return true
             }
         }
         try {
@@ -380,6 +403,10 @@ class PokkaTtsEngine(
                 task.language,
             )
             if (!task.cancelRequested.get() && !session.cancelled) {
+                Log.i(
+                    TAG,
+                    "Pokka 合成结束：steps=$steps，音频 ${totalSamples * 1000 / SAMPLE_RATE}ms，总耗时 ${SystemClock.elapsedRealtime() - speakStartMs}ms",
+                )
                 if (steps <= 0) {
                     session.fail("本地合成未返回有效结果")
                 } else {
@@ -387,6 +414,7 @@ class PokkaTtsEngine(
                 }
             }
         } catch (error: Throwable) {
+            Log.e(TAG, "本地语音合成失败", error)
             if (!task.cancelRequested.get() && !session.cancelled) {
                 session.fail(error.message ?: "本地语音合成失败")
             }
@@ -522,6 +550,7 @@ class PokkaTtsEngine(
                     }
                 }
             } catch (error: Throwable) {
+                Log.e(TAG, "本地配音播放线程异常", error)
                 if (!cancelled) {
                     dispatchError(utteranceId, token, error.message ?: "本地配音播放失败")
                 }
@@ -554,9 +583,18 @@ class PokkaTtsEngine(
                     .setBufferSizeInBytes(bufferBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
+                if (created.state != AudioTrack.STATE_INITIALIZED) {
+                    Log.e(TAG, "AudioTrack 初始化失败：state=${created.state}, bufferBytes=$bufferBytes")
+                    try {
+                        created.release()
+                    } catch (_: Throwable) {
+                    }
+                    return false
+                }
                 track = created
                 true
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                Log.e(TAG, "创建 AudioTrack 失败", error)
                 false
             }
         }
@@ -633,6 +671,7 @@ class PokkaTtsEngine(
 
     companion object {
         const val CHANNEL_NAME = "com.meteor.kikoeruflutter/pokka_tts"
+        private const val TAG = "PokkaTtsEngine"
         private const val SAMPLE_RATE = 24_000
         private const val MAX_PREFETCH_BYTES = 16L * 1024 * 1024
         private const val MAX_PREFETCH_ITEMS = 8

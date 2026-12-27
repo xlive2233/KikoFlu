@@ -211,5 +211,46 @@ void main() {
     expect(await manager.isInstalled(), isFalse);
     await dir.delete(recursive: true);
   });
+
+  test('流式曲目未下载整首时：直接在线只切参考音片段并克隆，不等待整首缓存', () async {
+    final dir = await Directory.systemTemp.createTemp('local-voice-remote');
+    final cache = LocalVoiceCache(documentsDirProvider: () async => dir);
+    final samples = Float32List(5 * 24000);
+    for (var i = 0; i < samples.length; i++) {
+      samples[i] = 0.02;
+    }
+    final extractor = _FakeExtractor(samples);
+    var remoteSliceCalls = 0;
+    final progress = <String>[];
+    final provisioner = LocalVoiceProvisioner(
+      cache: cache,
+      extractor: extractor,
+      // 模拟当前曲目仍处于流式播放，没有完整本地文件/整首缓存。
+      ensureLocalAudio: (_) async => null,
+      sliceRemoteAudio: ({
+        required AudioTrack track,
+        required int startMs,
+        required int endMs,
+      }) async {
+        remoteSliceCalls++;
+        expect(track.url, startsWith('https://'));
+        expect(endMs - startMs, inInclusiveRange(3000, 8000));
+        return samples;
+      },
+      encodeVoice: (data) async => _pkvoice(),
+    );
+
+    final handle = await provisioner.provision(
+      track: _track(id: 'stream1', hash: 'stream-hash', workId: 9),
+      lyrics: [_line('开头一句', 0, 6000), _line('第二句', 6000, 12000)],
+      onProgress: (_, message) => progress.add(message),
+    );
+    expect(remoteSliceCalls, 1);
+    expect(extractor.calls, 0);
+    expect(handle.reused, isFalse);
+    expect(handle.sourceKey, 'hash:stream-hash');
+    expect(progress.any((m) => m.contains('无需等整首下载')), isTrue);
+    await dir.delete(recursive: true);
+  });
 }
 

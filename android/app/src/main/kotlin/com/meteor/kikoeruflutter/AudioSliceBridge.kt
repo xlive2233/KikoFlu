@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
@@ -57,15 +58,29 @@ class AudioSliceBridge(
 
             "sliceAudioToPcm24k" -> {
                 val path = call.argument<String>("path")
+                val remoteUrl = call.argument<String>("url")
+                val rawHeaders = call.argument<Map<*, *>>("headers")
+                val headers = HashMap<String, String>()
+                rawHeaders?.forEach { (key, value) ->
+                    val k = key?.toString()
+                    val v = value?.toString()
+                    if (!k.isNullOrBlank() && v != null) headers[k] = v
+                }
                 val startMs = call.argument<Int>("startMs") ?: 0
                 val endMs = call.argument<Int>("endMs") ?: 0
-                if (path.isNullOrBlank()) {
-                    result.error("bad_args", "Missing audio path", null)
+                if (path.isNullOrBlank() && remoteUrl.isNullOrBlank()) {
+                    result.error("bad_args", "Missing audio path/url", null)
                     return
                 }
                 thread(name = "audio-slice-pcm", isDaemon = true) {
                     try {
-                        val pcm = sliceToPcm24kF32(path, startMs, endMs)
+                        val pcm = sliceToPcm24kF32(
+                            path?.takeIf { it.isNotBlank() },
+                            remoteUrl?.takeIf { it.isNotBlank() },
+                            headers,
+                            startMs,
+                            endMs,
+                        )
                         mainHandler.post { result.success(pcm) }
                     } catch (error: Throwable) {
                         mainHandler.post {
@@ -86,13 +101,23 @@ class AudioSliceBridge(
     )
 
     private fun sliceToWav(path: String, startMs: Int, endMs: Int): ByteArray {
-        val decoded = decodePcm16(path, startMs, endMs)
+        val decoded = decodePcm16(path, null, emptyMap(), startMs, endMs)
         return buildWav(decoded.pcm, decoded.sampleRate, decoded.channels)
     }
 
-    /** 把指定区间解码为 24kHz 单声道 f32 小端 PCM，并裁掉首尾静音，最多保留 8 秒。 */
-    private fun sliceToPcm24kF32(path: String, startMs: Int, endMs: Int): ByteArray {
-        val decoded = decodePcm16(path, startMs, endMs)
+    /**
+     * 把指定区间解码为 24kHz 单声道 f32 小端 PCM，并裁掉首尾静音，最多保留 8 秒。
+     * 优先使用本地路径；本地未缓存时直接把远程 URL 交给 MediaExtractor 按需读取
+     * HTTP Range（只拉取目标区间所需数据，不等待整首音频下载完成）。
+     */
+    private fun sliceToPcm24kF32(
+        path: String?,
+        remoteUrl: String?,
+        headers: Map<String, String>,
+        startMs: Int,
+        endMs: Int,
+    ): ByteArray {
+        val decoded = decodePcm16(path, remoteUrl, headers, startMs, endMs)
         val bytes = decoded.pcm
         val channels = decoded.channels.coerceIn(1, 2)
         val frameCount = bytes.size / (2 * channels)
@@ -177,7 +202,13 @@ class AudioSliceBridge(
         return out
     }
 
-    private fun decodePcm16(path: String, startMs: Int, endMs: Int): DecodedPcm {
+    private fun decodePcm16(
+        path: String?,
+        remoteUrl: String?,
+        headers: Map<String, String>,
+        startMs: Int,
+        endMs: Int,
+    ): DecodedPcm {
         if (startMs < 0 || endMs <= startMs) {
             throw IllegalArgumentException("无效的切片区间: startMs=$startMs, endMs=$endMs")
         }
@@ -185,7 +216,25 @@ class AudioSliceBridge(
         var codec: MediaCodec? = null
         var codecStarted = false
         try {
-            extractor.setDataSource(path)
+            if (!remoteUrl.isNullOrBlank()) {
+                val uri = Uri.parse(remoteUrl)
+                val scheme = uri.scheme?.lowercase()
+                if (scheme == "file") {
+                    val localPath = uri.path
+                        ?: throw IllegalArgumentException("无效的本地音频 URL")
+                    extractor.setDataSource(localPath)
+                } else if (scheme == "http" || scheme == "https") {
+                    // MediaExtractor + MediaHTTPConnection 按需发起带 Range 的请求，
+                    // 只读取目标参考音区间附近的数据；Cookie 等头由调用方传入。
+                    extractor.setDataSource(appContext, uri, headers)
+                } else {
+                    throw IllegalArgumentException("不支持的音频地址协议: $scheme")
+                }
+            } else if (!path.isNullOrBlank()) {
+                extractor.setDataSource(path)
+            } else {
+                throw IllegalArgumentException("缺少音频路径或远程地址")
+            }
 
             var audioTrackIndex = -1
             var format: MediaFormat? = null

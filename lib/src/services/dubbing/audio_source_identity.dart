@@ -1,5 +1,6 @@
 // 音频来源身份标识：按音频唯一标识（hash / 本地文件指纹 / workId:trackId）生成稳定键，
 // 供音色 profile 复用匹配。纯 Dart 层，不依赖网络与 UI。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -37,13 +38,28 @@ class AudioSourceIdentity {
 
 /// 流式分块计算文件内容 sha256 hex（大文件可直接读取，避免一次性载入内存）。
 Future<String> sha256FileHex(File file) async {
-  const digest = sha256;
-  final chunks = <int>[];
-  final stream = file.openRead();
-  await for (final List<int> chunk in stream) {
-    chunks.addAll(chunk);
+  // 分块增量计算，避免把整首音频（几十 MB）一次性累积进内存。
+  final completer = Completer<Digest>();
+  final sink = sha256.startChunkedConversion(_FileDigestSink(completer));
+  await for (final List<int> chunk in file.openRead()) {
+    sink.add(chunk);
   }
-  return digest.convert(chunks).toString();
+  sink.close();
+  return (await completer.future).toString();
+}
+
+class _FileDigestSink implements Sink<Digest> {
+  _FileDigestSink(this._completer);
+
+  final Completer<Digest> _completer;
+
+  @override
+  void add(Digest data) {
+    if (!_completer.isCompleted) _completer.complete(data);
+  }
+
+  @override
+  void close() {}
 }
 
 /// 计算 [track] 的音频来源身份。
