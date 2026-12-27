@@ -119,3 +119,15 @@ logs
 # FVM Version Cache
 .fvm/
 third_party/pokka/rust/target/
+
+# 本地构建缓存与安装包/模型包（运行产物，不入库）
+/.gradle/
+*.apk
+*.aab
+*.zip
+
+# 本地凭证/环境变量（不入库）
+.env
+.env.*
+*.pem
+*.key
