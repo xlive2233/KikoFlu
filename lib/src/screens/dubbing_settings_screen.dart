@@ -9,7 +9,6 @@ import '../providers/lyric_provider.dart';
 import '../providers/tts_settings_provider.dart';
 import '../services/cache_service.dart';
 import '../services/dubbing/reference_voice_extractor.dart';
-import '../services/dubbing/tts_gateway.dart';
 import '../utils/local_file_url.dart';
 import '../widgets/settings_section.dart';
 
@@ -44,6 +43,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   bool _modelBusy = false;
   double? _modelProgress;
   String? _modelMessage;
+  bool _fishAdvancedExpanded = false;
 
   @override
   void initState() {
@@ -70,15 +70,17 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
       _modelMessage = '正在准备下载语音模型…';
     });
     try {
-      await ref.read(pokkaModelManagerProvider).ensureInstalled(
-        onProgress: (progress, message) {
-          if (!mounted) return;
-          setState(() {
-            _modelProgress = progress;
-            _modelMessage = message;
-          });
-        },
-      );
+      await ref
+          .read(pokkaModelManagerProvider)
+          .ensureInstalled(
+            onProgress: (progress, message) {
+              if (!mounted) return;
+              setState(() {
+                _modelProgress = progress;
+                _modelMessage = message;
+              });
+            },
+          );
       if (!mounted) return;
       setState(() {
         _modelBusy = false;
@@ -171,21 +173,6 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
       case TtsProtocolType.customHttp:
         return '自定义 HTTP';
     }
-  }
-
-  String _capabilitiesText(TtsProviderConfig config, TtsGateway gateway) {
-    final cap = gateway.capabilitiesFor(config);
-    final buffer = StringBuffer('能力：');
-    buffer.write(cap.supportsVoiceClone ? '支持克隆' : '不支持克隆');
-    buffer.write('、');
-    buffer.write(cap.supportsPresetVoices ? '预设音色' : '仅克隆音色');
-    if (cap.supportedFormats.isNotEmpty) {
-      buffer.write('、格式：${cap.supportedFormats.join('/')}');
-    }
-    if (cap.maxCharsPerRequest > 0) {
-      buffer.write('、单次上限 ${cap.maxCharsPerRequest} 字');
-    }
-    return buffer.toString();
   }
 
   Future<void> _openProviderEditor({TtsProviderConfig? existing}) async {
@@ -295,8 +282,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
 
     final notifier = ref.read(ttsSettingsProvider.notifier);
     final config = TtsProviderConfig(
-      id: existing?.id ??
-          'fish-${DateTime.now().millisecondsSinceEpoch}',
+      id: existing?.id ?? 'fish-${DateTime.now().millisecondsSinceEpoch}',
       name: _nameController.text.trim().isEmpty
           ? _protocolLabel(_protocol)
           : _nameController.text.trim(),
@@ -501,42 +487,22 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(ttsSettingsProvider);
-    final gateway = ref.watch(ttsGatewayProvider);
 
     return SettingsSubpageScaffold(
       title: '中文配音（TTS）',
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const SettingsSectionCard(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.info_outline, color: Colors.orange),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      '默认使用端内 Pokka Mini 本地克隆配音：无需 API Key、无需参考文本，首次开启自动下载约 145MB 模型，按当前音频自动切片克隆并在本机流式合成。'
-                      '下方 Fish Audio 服务与音色列表仅作高级兼容/备用；Fish 直连的 API Key 只保存在本机设置。',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
           SettingsSectionList(
             children: [
               SettingsSwitchTile(
                 icon: Icons.record_voice_over,
                 title: '启用中文配音',
-                subtitle: '播放时按字幕时间轴逐句本地朗读，原声自动压低；首次自动下载模型并克隆当前音频音色',
+                subtitle: '按字幕逐句播放中文配音，原声会自动压低',
                 value: settings.dubbingEnabled,
-                onChanged: (enabled) =>
-                    ref.read(ttsSettingsProvider.notifier).setDubbingEnabled(enabled),
+                onChanged: (enabled) => ref
+                    .read(ttsSettingsProvider.notifier)
+                    .setDubbingEnabled(enabled),
               ),
             ],
           ),
@@ -552,7 +518,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       Icon(Icons.bolt, color: Colors.deepOrange),
                       SizedBox(width: 8),
                       Text(
-                        '端内本地配音（自动切片克隆）',
+                        '本地配音',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -562,12 +528,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    '整体流程全自动：从当前音频字幕时间轴自动切取 3–8 秒人声 → 本地克隆音色 → 按字幕逐句流式合成并播放。'
-                    '同一音频只克隆一次并缓存复用；同一作品内不同音频分别克隆；切歌时若配音开启会自动克隆新音频并继续。',
+                    '首次自动下载约 145MB 模型；同一音频只克隆一次并复用；切歌会自动继续。',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                   const SizedBox(height: 12),
-                  const Text('本地后端', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text(
+                    '配音方式',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   const SizedBox(height: 4),
                   for (final backend in LocalTtsBackend.values) ...[
                     ListTile(
@@ -581,8 +549,16 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                             ? Theme.of(context).colorScheme.primary
                             : null,
                       ),
-                      title: Text(backend.displayName),
-                      subtitle: Text(backend.description),
+                      title: Text(
+                        backend == LocalTtsBackend.pokkaMini
+                            ? 'Pokka Mini（推荐）'
+                            : '标准 ZipVoice（暂未启用）',
+                      ),
+                      subtitle: Text(
+                        backend == LocalTtsBackend.pokkaMini
+                            ? '无需参考文本，自动克隆当前音频并流式播放'
+                            : '预留备用方式，当前版本暂未启用',
+                      ),
                       onTap: () => ref
                           .read(ttsSettingsProvider.notifier)
                           .setLocalBackend(backend),
@@ -607,8 +583,8 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                           _modelInstalled == null
                               ? '正在检查模型状态…'
                               : (_modelInstalled == true
-                                  ? '模型已就绪（Pokka Mini Q8，约 145MB）'
-                                  : '模型未下载，首次开启配音时自动下载'),
+                                    ? '模型已就绪（约 145MB）'
+                                    : '模型未下载，首次开启配音时自动下载'),
                           style: const TextStyle(fontSize: 13),
                         ),
                       ),
@@ -643,7 +619,9 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         child: TextButton.icon(
                           onPressed: _modelBusy ? null : _downloadModel,
                           icon: const Icon(Icons.download),
-                          label: Text(_modelInstalled == true ? '校验/重新下载模型' : '立即下载模型'),
+                          label: Text(
+                            _modelInstalled == true ? '校验/重新下载模型' : '立即下载模型',
+                          ),
                         ),
                       ),
                       if (_modelInstalled == true)
@@ -656,74 +634,6 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         ),
                     ],
                   ),
-                  const Text(
-                    '后端来源：bgub/pokka（Apache-2.0，纯 CPU Rust 运行时），模型官方包 pokka-mini-q8；自动下载优先国内可访问镜像，失败自动切换备用源。',
-                    style: TextStyle(fontSize: 11, color: Colors.grey),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          SettingsSectionCard(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        '配音服务（Fish 高级兼容/备用）',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _openProviderEditor(),
-                        icon: const Icon(Icons.add),
-                        label: const Text('添加'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  for (final provider in settings.providers) ...[
-                    SettingsListTile(
-                      icon: Icons.mic_external_on,
-                      title: provider.name,
-                      subtitle:
-                          '${_protocolLabel(provider.protocol)} · ${provider.model}\n'
-                          '${_capabilitiesText(provider, gateway)}',
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: '编辑',
-                            icon: const Icon(Icons.edit_outlined),
-                            onPressed: () => _openProviderEditor(existing: provider),
-                          ),
-                          IconButton(
-                            tooltip: '删除',
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => ref
-                                .read(ttsSettingsProvider.notifier)
-                                .removeProvider(provider.id),
-                          ),
-                        ],
-                      ),
-                      onTap: () => ref
-                          .read(ttsSettingsProvider.notifier)
-                          .setActiveProvider(provider.id),
-                    ),
-                    const SettingsDivider(),
-                  ],
-                  if (settings.providers.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text('尚未配置配音服务，点击右上角「添加」新建。'),
-                    ),
                 ],
               ),
             ),
@@ -751,7 +661,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         .setDuckVolume(TtsSettings.duckLevelToFactor(level)),
                   ),
                   const Text(
-                    '0% 不压低；100% 时在配音开启且播放期间，原声全程保持静音（句间、合成等待、拖动、暂停都不恢复），仅关闭配音或出错时恢复。',
+                    '0% 不压低；100% 配音播放期间原声静音；关闭配音或出错时恢复原声。',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ],
@@ -759,133 +669,256 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          Builder(
-            builder: (context) {
-              final profiles = ref.watch(voiceProfilesProvider);
-              return SettingsSectionCard(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Fish 音色列表（仅关闭本地配音时使用）',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (final profile in profiles) ...[
-                        SettingsListTile(
-                          icon: Icons.person,
-                          title: profile.name,
-                          subtitle: profile.isDefault ? '默认音色' : null,
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (!profile.isDefault)
-                                IconButton(
-                                  tooltip: '设为默认',
-                                  icon: const Icon(Icons.star_outline),
-                                  onPressed: () async {
-                                    final profilesNotifier =
-                                        ref.read(voiceProfilesProvider.notifier);
-                                    final settingsNotifier =
-                                        ref.read(ttsSettingsProvider.notifier);
-                                    await profilesNotifier.upsert(
-                                      profile.copyWith(isDefault: true),
-                                    );
-                                    await settingsNotifier
-                                        .setDefaultVoiceProfile(profile.id);
-                                    if (mounted) setState(() {});
-                                  },
-                                ),
-                              IconButton(
-                                tooltip: '删除',
-                                icon: const Icon(Icons.delete_outline),
-                                onPressed: () async {
-                                  final profilesNotifier =
-                                      ref.read(voiceProfilesProvider.notifier);
-                                  final settingsNotifier =
-                                      ref.read(ttsSettingsProvider.notifier);
-                                  await profilesNotifier.delete(profile.id);
-                                  if (settings.defaultVoiceProfileId ==
-                                      profile.id) {
-                                    await settingsNotifier
-                                        .setDefaultVoiceProfile(null);
-                                  }
-                                  if (mounted) setState(() {});
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SettingsDivider(),
-                      ],
-                      if (profiles.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 12),
-                          child: Text('还没有音色，可从当前曲目或本地音频克隆。'),
-                        ),
-                      const SizedBox(height: 8),
-                      Row(
+          SettingsSectionCard(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => setState(
+                () => _fishAdvancedExpanded = !_fishAdvancedExpanded,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    const Icon(Icons.tune, color: Colors.blueGrey),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: TextButton.icon(
-                              onPressed: _cloneFromCurrentTrack,
-                              icon: const Icon(Icons.audio_file_outlined),
-                              label: const Text('用当前音轨生成音色'),
+                          const Text(
+                            '高级设置（Fish Audio 备用）',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          Expanded(
-                            child: TextButton.icon(
-                              onPressed: _cloneFromLocalFile,
-                              icon: const Icon(Icons.folder_open),
-                              label: const Text('选择本地音频'),
-                            ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            '本地配音无需设置，需要云端 Fish Audio 时再展开',
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    ),
+                    Text(
+                      _fishAdvancedExpanded ? '收起' : '展开',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    Icon(
+                      _fishAdvancedExpanded
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      color: Colors.grey,
+                    ),
+                  ],
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 16),
-          SettingsSectionCard(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Fish 测试合成（本地模式无需使用）',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _testTextController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      hintText: '输入一句中文，例如：今天天气不错。',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: _runTestSynthesis,
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('合成并查看缓存路径'),
-                  ),
-                ],
               ),
             ),
           ),
+          if (_fishAdvancedExpanded) ...[
+            const SizedBox(height: 16),
+            SettingsSectionCard(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Fish Audio 服务',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _openProviderEditor(),
+                          icon: const Icon(Icons.add),
+                          label: const Text('添加'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (final provider in settings.providers) ...[
+                      SettingsListTile(
+                        icon: Icons.mic_external_on,
+                        title: provider.name,
+                        subtitle:
+                            '${_protocolLabel(provider.protocol)} · ${provider.model}'
+                            '${provider.id == settings.activeProviderId ? ' · 当前服务' : ''}',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: '编辑',
+                              icon: const Icon(Icons.edit_outlined),
+                              onPressed: () =>
+                                  _openProviderEditor(existing: provider),
+                            ),
+                            IconButton(
+                              tooltip: '删除',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => ref
+                                  .read(ttsSettingsProvider.notifier)
+                                  .removeProvider(provider.id),
+                            ),
+                          ],
+                        ),
+                        onTap: () => ref
+                            .read(ttsSettingsProvider.notifier)
+                            .setActiveProvider(provider.id),
+                      ),
+                      const SettingsDivider(),
+                    ],
+                    if (settings.providers.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text('尚未配置配音服务，点击右上角「添加」新建。'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Builder(
+              builder: (context) {
+                final profiles = ref.watch(voiceProfilesProvider);
+                return SettingsSectionCard(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Fish Audio 音色（备用）',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          '仅在关闭本地配音、使用 Fish Audio 时生效。',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final profile in profiles) ...[
+                          SettingsListTile(
+                            icon: Icons.person,
+                            title: profile.name,
+                            subtitle: profile.isDefault ? '默认音色' : null,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (!profile.isDefault)
+                                  IconButton(
+                                    tooltip: '设为默认',
+                                    icon: const Icon(Icons.star_outline),
+                                    onPressed: () async {
+                                      final profilesNotifier = ref.read(
+                                        voiceProfilesProvider.notifier,
+                                      );
+                                      final settingsNotifier = ref.read(
+                                        ttsSettingsProvider.notifier,
+                                      );
+                                      await profilesNotifier.upsert(
+                                        profile.copyWith(isDefault: true),
+                                      );
+                                      await settingsNotifier
+                                          .setDefaultVoiceProfile(profile.id);
+                                      if (mounted) setState(() {});
+                                    },
+                                  ),
+                                IconButton(
+                                  tooltip: '删除',
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () async {
+                                    final profilesNotifier = ref.read(
+                                      voiceProfilesProvider.notifier,
+                                    );
+                                    final settingsNotifier = ref.read(
+                                      ttsSettingsProvider.notifier,
+                                    );
+                                    await profilesNotifier.delete(profile.id);
+                                    if (settings.defaultVoiceProfileId ==
+                                        profile.id) {
+                                      await settingsNotifier
+                                          .setDefaultVoiceProfile(null);
+                                    }
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SettingsDivider(),
+                        ],
+                        if (profiles.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12),
+                            child: Text('还没有音色，可从当前曲目或本地音频生成。'),
+                          ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextButton.icon(
+                                onPressed: _cloneFromCurrentTrack,
+                                icon: const Icon(Icons.audio_file_outlined),
+                                label: const Text('用当前音轨生成音色'),
+                              ),
+                            ),
+                            Expanded(
+                              child: TextButton.icon(
+                                onPressed: _cloneFromLocalFile,
+                                icon: const Icon(Icons.folder_open),
+                                label: const Text('选择本地音频'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 16),
+            SettingsSectionCard(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Fish Audio 测试合成',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _testTextController,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        hintText: '输入一句中文，例如：今天天气不错。',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: _runTestSynthesis,
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('合成并查看缓存路径'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
