@@ -34,6 +34,7 @@ class _FakeSynthesizer implements DubbingSynthesizerPort {
   int cachedCalls = 0;
   int synthCalls = 0;
   final List<String> requestedTexts = [];
+  final List<String> requestedVoiceIds = [];
 
   @override
   Future<File?> cachedFile({
@@ -44,6 +45,7 @@ class _FakeSynthesizer implements DubbingSynthesizerPort {
     double speed = 1.0,
   }) async {
     cachedCalls++;
+    requestedVoiceIds.add(remoteVoiceId);
     return cached;
   }
 
@@ -57,6 +59,7 @@ class _FakeSynthesizer implements DubbingSynthesizerPort {
   }) async {
     synthCalls++;
     requestedTexts.add(text);
+    requestedVoiceIds.add(remoteVoiceId);
     return synthesized!;
   }
 }
@@ -67,7 +70,11 @@ LyricLine _line(String text, int startMs, int endMs) => LyricLine(
       endTime: Duration(milliseconds: endMs),
     );
 
-TtsSettings _settings({bool enabled = true, String? apiKey = 'test-key'}) =>
+TtsSettings _settings({
+  bool enabled = true,
+  String? apiKey = 'test-key',
+  String? defaultVoiceProfileId,
+}) =>
     TtsSettings(
       dubbingEnabled: enabled,
       activeProviderId: 'p1',
@@ -79,6 +86,7 @@ TtsSettings _settings({bool enabled = true, String? apiKey = 'test-key'}) =>
           apiKey: apiKey ?? '',
         ),
       ],
+      defaultVoiceProfileId: defaultVoiceProfileId,
       duckVolume: 0.25,
       preferTranslatedText: true,
     );
@@ -316,6 +324,132 @@ void main() {
     expect(controller.state.status, DubbingStatus.idle);
     expect(player.playedFile, isNull);
     expect(synthesizer.synthCalls, 0);
+  });
+
+  testWidgets('无默认音色时回退首个可用音色，并跳过空 remoteVoiceId',
+      (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings());
+    controller.applyProfiles([
+      TtsVoiceProfile(
+        id: 'p-empty',
+        providerId: 'p1',
+        remoteVoiceId: '   ',
+        name: '空音色',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+      TtsVoiceProfile(
+        id: 'p-a',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-a',
+        name: '音色 A',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+      TtsVoiceProfile(
+        id: 'p-b',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-b',
+        name: '音色 B',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+    ]);
+    controller.onLyricsChanged([_line('回退音色句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.playing);
+    expect(synthesizer.requestedVoiceIds.first, 'voice-a');
+  });
+
+  testWidgets('已有可用默认音色时保持不变，不回退到列表首个音色', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings());
+    controller.applyProfiles([
+      TtsVoiceProfile(
+        id: 'p-default',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-default',
+        name: '默认音色',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+        isDefault: true,
+      ),
+      TtsVoiceProfile(
+        id: 'p-a',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-a',
+        name: '音色 A',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+    ]);
+    controller.onLyricsChanged([_line('默认音色句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.playing);
+    expect(synthesizer.requestedVoiceIds.first, 'voice-default');
+  });
+
+  testWidgets('空 remoteVoiceId 的默认音色被跳过，回退到设置记录的可用音色',
+      (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings(defaultVoiceProfileId: 'p-b'));
+    controller.applyProfiles([
+      TtsVoiceProfile(
+        id: 'p-empty-default',
+        providerId: 'p1',
+        remoteVoiceId: '',
+        name: '空默认',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+        isDefault: true,
+      ),
+      TtsVoiceProfile(
+        id: 'p-b',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-b',
+        name: '音色 B',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+      TtsVoiceProfile(
+        id: 'p-a',
+        providerId: 'p1',
+        remoteVoiceId: 'voice-a',
+        name: '音色 A',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+    ]);
+    controller.onLyricsChanged([_line('回退设置音色句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.playing);
+    expect(synthesizer.requestedVoiceIds.first, 'voice-b');
   });
 
   testWidgets('播放中收到无关设置变更，保留当前片段状态不闪回 idle',

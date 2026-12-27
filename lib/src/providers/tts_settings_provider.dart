@@ -252,7 +252,19 @@ class VoiceProfilesNotifier extends StateNotifier<List<TtsVoiceProfile>> {
   final VoiceProfileStore _store;
 
   Future<void> reload() async {
-    state = await _store.loadAll();
+    var profiles = await _store.loadAll();
+    final usable = profiles
+        .where((p) => p.remoteVoiceId.trim().isNotEmpty)
+        .toList();
+    final hasUsableDefault = profiles
+        .any((p) => p.isDefault && p.remoteVoiceId.trim().isNotEmpty);
+    // 兼容旧数据：历史克隆 profile 可能全部未标默认；升级后把首个可用音色
+    // 持久化为默认。空列表或没有可用 remoteVoiceId 时不写存储。
+    if (profiles.isNotEmpty && usable.isNotEmpty && !hasUsableDefault) {
+      await _store.upsert(usable.first.copyWith(isDefault: true));
+      profiles = await _store.loadAll();
+    }
+    state = profiles;
   }
 
   Future<void> upsert(TtsVoiceProfile profile) async {

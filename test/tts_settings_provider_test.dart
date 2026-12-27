@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/tts_provider.dart';
 import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
+import 'package:kikoeru_flutter/src/services/voice_profile_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -115,5 +116,81 @@ void main() {
     final notifier = container.read(voiceProfilesProvider.notifier);
     await notifier.reload();
     expect(container.read(voiceProfilesProvider), isEmpty);
+  });
+
+  TtsVoiceProfile profile(
+    String id,
+    String remoteVoiceId, {
+    bool isDefault = false,
+  }) =>
+      TtsVoiceProfile(
+        id: id,
+        providerId: 'p1',
+        remoteVoiceId: remoteVoiceId,
+        name: id,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+        isDefault: isDefault,
+      );
+
+  test('reload 兼容旧数据：无默认时首个可用音色持久化为默认', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = VoiceProfileStore(prefs: prefs);
+    final notifier = VoiceProfilesNotifier(store);
+
+    await store.upsert(profile('p-empty', '   '));
+    await store.upsert(profile('p-a', 'voice-a'));
+    await store.upsert(profile('p-b', 'voice-b'));
+
+    await notifier.reload();
+    final loaded = await store.loadAll();
+
+    expect(loaded.length, 3);
+    expect(loaded.firstWhere((p) => p.id == 'p-a').isDefault, isTrue);
+    expect(loaded.any((p) => p.id == 'p-b' && p.isDefault), isFalse);
+    expect(
+      notifier.state.firstWhere((p) => p.id == 'p-a').isDefault,
+      isTrue,
+    );
+  });
+
+  test('reload 已有可用默认音色时保持原有默认不变', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = VoiceProfileStore(prefs: prefs);
+    final notifier = VoiceProfilesNotifier(store);
+
+    await store.upsert(profile('p-default', 'voice-default', isDefault: true));
+    await store.upsert(profile('p-a', 'voice-a'));
+
+    await notifier.reload();
+    final loaded = await store.loadAll();
+
+    expect(loaded.firstWhere((p) => p.id == 'p-default').isDefault, isTrue);
+    expect(loaded.any((p) => p.id == 'p-a' && p.isDefault), isFalse);
+  });
+
+  test('reload 空列表不写默认音色', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = VoiceProfileStore(prefs: prefs);
+    final notifier = VoiceProfilesNotifier(store);
+
+    await notifier.reload();
+
+    expect(notifier.state, isEmpty);
+    expect(await store.loadAll(), isEmpty);
+  });
+
+  test('reload 全部 remoteVoiceId 为空时不写默认音色', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = VoiceProfileStore(prefs: prefs);
+    final notifier = VoiceProfilesNotifier(store);
+
+    await store.upsert(profile('p-empty-a', '  '));
+    await store.upsert(profile('p-empty-b', ''));
+
+    await notifier.reload();
+    final loaded = await store.loadAll();
+
+    expect(loaded.length, 2);
+    expect(loaded.every((p) => !p.isDefault), isTrue);
   });
 }

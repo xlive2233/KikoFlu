@@ -179,10 +179,13 @@ class DubbingController extends StateNotifier<DubbingState> {
   }
 
   /// 音色列表刷新后，解析默认音色对应的远端 voiceId。
+  ///
+  /// 优先级：可用默认音色 → 设置记录的默认 ID → 第一个可用音色；
+  /// `remoteVoiceId` 为空的 profile 不能参与选择。
   void applyProfiles(List<TtsVoiceProfile> profiles) {
     TtsVoiceProfile? profile;
     for (final p in profiles) {
-      if (p.isDefault) {
+      if (p.isDefault && _isUsableProfile(p)) {
         profile = p;
         break;
       }
@@ -191,10 +194,18 @@ class DubbingController extends StateNotifier<DubbingState> {
       final fallbackId = _settings?.defaultVoiceProfileId;
       if (fallbackId != null) {
         for (final p in profiles) {
-          if (p.id == fallbackId) {
+          if (p.id == fallbackId && _isUsableProfile(p)) {
             profile = p;
             break;
           }
+        }
+      }
+    }
+    if (profile == null) {
+      for (final p in profiles) {
+        if (_isUsableProfile(p)) {
+          profile = p;
+          break;
         }
       }
     }
@@ -203,6 +214,9 @@ class DubbingController extends StateNotifier<DubbingState> {
       _validateAvailability();
     }
   }
+
+  bool _isUsableProfile(TtsVoiceProfile profile) =>
+      _normalizeVoiceId(profile.remoteVoiceId) != null;
 
   /// 字幕列表更新（displayLyrics 已套时间轴偏移；译文平行列表）。
   void onLyricsChanged(
