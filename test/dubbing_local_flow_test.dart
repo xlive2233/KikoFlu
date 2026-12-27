@@ -601,6 +601,11 @@ void main() {
     expect(duckValues, isEmpty);
     expect(restoreCalls, 1);
     expect(engine.provisionCalls, 0);
+    // 轻提示自动消失并回到 idle。
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.idle);
+    expect(controller.state.progressMessage, isNull);
   });
 
   testWidgets('无字幕跳过后同曲字幕延迟到达：自动恢复克隆和配音', (tester) async {
@@ -666,5 +671,44 @@ void main() {
     expect(engine.provisionedLyrics.last.single.text, '新曲第一句');
     expect(controller.state.status, DubbingStatus.synthesizing);
     expect(engine.spokenTexts.single, '新曲第一句');
+  });
+
+  testWidgets('无字幕轻提示 1.5 秒后自动消失并回到 idle，不常驻界面', (tester) async {
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    final duckValues = <double>[];
+    var restoreCalls = 0;
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+      duckOriginalVolume: duckValues.add,
+      restoreOriginalVolume: () => restoreCalls++,
+      onFatalError: errors.add,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.onLyricsChanged(const [], null, true, loadCompleted: true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.skipped);
+    expect(controller.state.progressMessage, '当前音频无字幕，已跳过');
+    expect(errors, isEmpty);
+    expect(duckValues, isEmpty);
+    expect(restoreCalls, 1);
+
+    // 轻提示只短暂停留，1.5 秒后自动回到正常 idle，不再显示跳过横幅。
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(controller.state.status, DubbingStatus.skipped);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.idle);
+    expect(controller.state.progressMessage, isNull);
+    expect(controller.state.errorMessage, isNull);
+    expect(engine.provisionCalls, 0);
+    expect(errors, isEmpty);
+    expect(duckValues, isEmpty);
+    expect(restoreCalls, 1);
   });
 }

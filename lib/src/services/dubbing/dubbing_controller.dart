@@ -222,6 +222,11 @@ class DubbingController extends StateNotifier<DubbingState> {
   bool? _provisionWaitForTrack; // true=等音频信息；false=等字幕
   int _provisionWaitTicks = 0;
 
+  // 无字幕“已跳过”轻提示只短暂显示，1.5 秒后状态自动回到正常 idle，
+  // 不常驻播放页，也不使用进度条/Snackbar。
+  Timer? _skipHintTimer;
+  static const Duration _skipHintDuration = Duration(milliseconds: 1500);
+
   bool get _isEnabled => _sessionEnabled;
 
   bool get _useLocal =>
@@ -251,6 +256,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     if (!settings.dubbingEnabled) {
       _sessionEnabled = false;
       _cancelProvisionWait();
+      _cancelSkipHintTimer();
       _shutdownSession(restoreOriginal: true);
       state = const DubbingState.disabled();
       return;
@@ -554,6 +560,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     _cancelProvisionWait();
+    _cancelSkipHintTimer();
     _trackId = nextTrackId;
     _currentTrack = track;
     _hasPosition = false;
@@ -605,6 +612,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _disposed = true;
     _cancelSeekTimer();
     _cancelProvisionWait();
+    _cancelSkipHintTimer();
     _localSessionToken++;
     await _localEventSub?.cancel();
     _localEventSub = null;
@@ -626,6 +634,7 @@ class DubbingController extends StateNotifier<DubbingState> {
 
   void _startLocalSession() {
     _cancelProvisionWait();
+    _cancelSkipHintTimer();
     _preparingToken = null;
     _localSessionActive = true;
     _skippedNoLyrics = false;
@@ -1006,11 +1015,27 @@ class DubbingController extends StateNotifier<DubbingState> {
       status: DubbingStatus.skipped,
       progressMessage: message,
     );
+    _cancelSkipHintTimer();
+    _skipHintTimer = Timer(_skipHintDuration, () {
+      _skipHintTimer = null;
+      if (_disposed ||
+          !_sessionEnabled ||
+          !_useLocal ||
+          _localVoice != null ||
+          _displayLyrics.isNotEmpty) {
+        return;
+      }
+      if (state.status == DubbingStatus.skipped) {
+        // 提示自动消失，配音状态回到正常 idle，不常驻任何横幅/提示。
+        state = const DubbingState(status: DubbingStatus.idle);
+      }
+    });
   }
 
   void _failLocal(String message) {
     if (_disposed) return;
     _cancelProvisionWait();
+    _cancelSkipHintTimer();
     _preparingToken = null;
     _localSessionToken++;
     _localSessionActive = false;
@@ -1046,8 +1071,14 @@ class DubbingController extends StateNotifier<DubbingState> {
     _seekTimer = null;
   }
 
+  void _cancelSkipHintTimer() {
+    _skipHintTimer?.cancel();
+    _skipHintTimer = null;
+  }
+
   void _shutdownSession({required bool restoreOriginal}) {
     _cancelProvisionWait();
+    _cancelSkipHintTimer();
     _preparingToken = null;
     _localSessionToken++;
     _localSessionActive = false;
