@@ -652,8 +652,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       _sessionEnabled &&
       _localSessionActive &&
       token == _localSessionToken &&
-      _useLocal &&
-      _settings?.localBackend == LocalTtsBackend.pokkaMini;
+      _useLocal;
 
   void _startLocalSession() {
     _cancelProvisionWait();
@@ -685,10 +684,10 @@ class DubbingController extends StateNotifier<DubbingState> {
     final engine = _localEngine;
     final settings = _settings;
     if (engine == null || settings == null) return;
-    // 兜底后端当前未内置，直接明确提示并自动关闭；需在 token 校验前判断，
-    // 因为 token 校验本身会要求当前后端是 Pokka Mini。
-    if (settings.localBackend != LocalTtsBackend.pokkaMini) {
-      _failLocal('标准 ZipVoice 兜底后端暂未启用，请改用 Pokka Mini');
+    // ZipVoice 兜底后端当前未内置，直接明确提示并自动关闭；
+    // Pokka Mini 与 VoiceBag 走各自引擎，由 Provider 按后端构造。
+    if (settings.localBackend == LocalTtsBackend.zipVoice) {
+      _failLocal('标准 ZipVoice 兜底后端暂未启用，请改用 Pokka Mini 或 VoiceBag');
       return;
     }
     if (!_isLocalTokenValid(token)) return;

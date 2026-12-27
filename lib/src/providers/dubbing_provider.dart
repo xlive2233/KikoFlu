@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/audio_track.dart';
+import '../models/local_tts_backend.dart';
 import '../models/tts_provider.dart';
 import '../services/dubbing/dubbing_controller.dart';
 import '../services/dubbing/dubbing_player.dart';
@@ -11,6 +12,8 @@ import '../services/dubbing/dubbing_synthesizer.dart';
 import '../services/dubbing/local_pokka_engine.dart';
 import '../services/dubbing/local_tts_engine.dart';
 import '../services/dubbing/pokka_model_manager.dart';
+import '../services/dubbing/tts_http_client.dart';
+import '../services/dubbing/voicebag_local_engine.dart';
 import '../utils/global_keys.dart';
 import 'audio_provider.dart';
 import 'auto_voice_provider.dart';
@@ -69,14 +72,30 @@ final pokkaModelManagerProvider = Provider<PokkaModelManager>((ref) {
 });
 
 /// 端内本地配音引擎（仅 Android 提供；其他平台自动回退旧路径）。
+///
+/// 默认构造 Pokka Mini；选择 VoiceBag 时改为本机 HTTP 引擎；ZipVoice 占位不构造。
+/// 引擎随设置变化重建，旧实例在 [ref.onDispose] 中释放。
 final localTtsEngineProvider = Provider<LocalTtsEngine?>((ref) {
   if (!Platform.isAndroid) return null;
-  final engine = PokkaMiniEngine(
-    modelManager: ref.watch(pokkaModelManagerProvider),
-    ensureLocalAudio: defaultLocateLocalAudio,
-  );
+  final settings = ref.watch(ttsSettingsProvider);
+  LocalTtsEngine? engine;
+  switch (settings.localBackend) {
+    case LocalTtsBackend.pokkaMini:
+      engine = PokkaMiniEngine(
+        modelManager: ref.watch(pokkaModelManagerProvider),
+        ensureLocalAudio: defaultLocateLocalAudio,
+      );
+    case LocalTtsBackend.voicebag:
+      engine = VoiceBagLocalEngine(
+        config: settings.voicebagConfig,
+        httpClient: DioTtsHttpClient(),
+        player: ref.watch(dubbingPlayerProvider),
+      );
+    case LocalTtsBackend.zipVoice:
+      engine = null;
+  }
   ref.onDispose(() {
-    engine.dispose();
+    engine?.dispose();
   });
   return engine;
 });

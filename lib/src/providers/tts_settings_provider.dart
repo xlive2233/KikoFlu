@@ -9,6 +9,7 @@ import '../models/local_tts_backend.dart';
 import '../models/tts_provider.dart';
 import '../services/dubbing/dubbing_synthesizer.dart';
 import '../services/dubbing/tts_gateway.dart';
+import '../services/dubbing/voicebag_config.dart';
 import '../services/tts_cache_service.dart';
 import '../services/voice_profile_store.dart';
 
@@ -29,6 +30,9 @@ class TtsSettings {
   /// 端内本地后端：默认 Pokka Mini，标准 ZipVoice 仅作兜底切换位。
   final LocalTtsBackend localBackend;
 
+  /// VoiceBag（本机 HTTP）引擎配置；选择 Pokka / ZipVoice 时不参与合成。
+  final VoiceBagConfig voicebagConfig;
+
   const TtsSettings({
     this.dubbingEnabled = false,
     this.activeProviderId = 'fish-default',
@@ -40,6 +44,7 @@ class TtsSettings {
     this.cacheEnabled = true,
     this.useLocalEngine = true,
     this.localBackend = LocalTtsBackend.pokkaMini,
+    this.voicebagConfig = const VoiceBagConfig(),
   });
 
   /// 默认直连 Fish Audio 的 provider。
@@ -83,6 +88,7 @@ class TtsSettings {
     bool? cacheEnabled,
     bool? useLocalEngine,
     LocalTtsBackend? localBackend,
+    VoiceBagConfig? voicebagConfig,
   }) {
     return TtsSettings(
       dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
@@ -97,6 +103,7 @@ class TtsSettings {
       cacheEnabled: cacheEnabled ?? this.cacheEnabled,
       useLocalEngine: useLocalEngine ?? this.useLocalEngine,
       localBackend: localBackend ?? this.localBackend,
+      voicebagConfig: voicebagConfig ?? this.voicebagConfig,
     );
   }
 
@@ -112,6 +119,7 @@ class TtsSettings {
       'cacheEnabled': cacheEnabled,
       'useLocalEngine': useLocalEngine,
       'localBackend': localBackend.storageKey,
+      'voicebagConfig': voicebagConfig.toJson(),
     };
   }
 
@@ -138,6 +146,11 @@ class TtsSettings {
       useLocalEngine: json['useLocalEngine'] != false,
       localBackend: LocalTtsBackendInfo.fromStorage(
         json['localBackend']?.toString(),
+      ),
+      voicebagConfig: VoiceBagConfig.fromJson(
+        json['voicebagConfig'] is Map<String, Object?>
+            ? json['voicebagConfig'] as Map<String, Object?>
+            : null,
       ),
     );
   }
@@ -250,6 +263,9 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
 
   Future<void> setLocalBackend(LocalTtsBackend backend) =>
       _persist(state.copyWith(localBackend: backend));
+
+  Future<void> setVoicebagConfig(VoiceBagConfig config) =>
+      _persist(state.copyWith(voicebagConfig: config));
 }
 
 final ttsSettingsProvider =

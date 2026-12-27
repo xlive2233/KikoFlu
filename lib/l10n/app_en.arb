@@ -1216,6 +1216,10 @@
   "moveToTarget": "Move to: {name}",
   "@moveToTarget": {"placeholders": {"name": {"type": "String"}}},
   "noSubfoldersHere": "No subfolders in this directory",
+  "subtitleImportSubfolderHelper": "Stay at the root to import the whole folder, or browse or enter nested relative paths such as Work/CD1.",
+  "subtitleImportSubfolderManualLabel": "Relative path (optional)",
+  "subtitleImportSubfolderManualAction": "Enter path",
+  "subtitleImportSubfolderInvalid": "Invalid path: use relative segments only, without '..' or an absolute path.",
 
   "addedToPlaylist": "Added to playlist \"{name}\"",
   "@addedToPlaylist": {"placeholders": {"name": {"type": "String"}}},

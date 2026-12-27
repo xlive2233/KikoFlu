@@ -1,13 +1,46 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../../l10n/app_localizations.dart';
 import '../services/subtitle_library_service.dart';
 import '../utils/subtitle_library_display.dart';
+import 'common_input_dialog.dart';
 
 typedef SubtitleLibraryFolderLoader = Future<List<Map<String, dynamic>>>
     Function(String path);
+
+/// 解析手动输入的多级相对路径；遇到绝对路径、`.`、`..` 或空组件时返回 null。
+///
+/// 同时兼容 `/` 与 `\` 分隔符，供外部目录浏览对话框的手动输入入口使用。
+List<String>? parseExternalRelativePath(String raw) {
+  final normalized = raw.trim().replaceAll('\\', '/');
+  if (normalized.isEmpty) return const [];
+  if (normalized.startsWith('/') ||
+      RegExp(r'^[a-zA-Z]:').hasMatch(normalized)) {
+    return null;
+  }
+  final parts = normalized.split('/');
+  if (parts.any((part) => part.isEmpty || part == '.' || part == '..')) {
+    return null;
+  }
+  return parts;
+}
+
+/// 目录浏览对话框的确认结果。
+///
+/// [path] 是所选目录的完整路径；[relative] 是相对浏览根目录的层级组件列表，
+/// 外部来源（Android SAF 缓存目录）导入时交给导入器保留库内上层层级。
+class SubtitleFolderBrowserSelection {
+  const SubtitleFolderBrowserSelection({
+    required this.path,
+    required this.relative,
+  });
+
+  final String path;
+  final List<String> relative;
+}
 
 class SubtitleLibraryFolderBrowserDialog extends StatefulWidget {
   const SubtitleLibraryFolderBrowserDialog({
@@ -31,6 +64,7 @@ class SubtitleLibraryFolderBrowserDialog extends StatefulWidget {
 class _SubtitleLibraryFolderBrowserDialogState
     extends State<SubtitleLibraryFolderBrowserDialog> {
   final List<String> _pathStack = [];
+  final List<List<String>> _relativeStack = [];
   List<Map<String, dynamic>> _currentFolders = [];
   bool _loading = false;
 
@@ -48,6 +82,23 @@ class _SubtitleLibraryFolderBrowserDialogState
     }
     return _pathStack.last;
   }
+
+  List<String> get _currentRelative =>
+      _relativeStack.isEmpty ? const [] : _relativeStack.last;
+
+  /// 从完整路径反推相对根目录的层级组件（库内移动场景的 loader 不带 relative）。
+  List<String> _deriveRelative(String path) {
+    if (widget.rootPath.isEmpty || p.equals(widget.rootPath, path)) {
+      return const [];
+    }
+    return p
+        .split(p.relative(path, from: widget.rootPath))
+        .where((part) => part.isNotEmpty)
+        .toList();
+  }
+
+  /// 解析手动输入的多级相对路径；遇到绝对路径、`.`、`..` 或空组件时返回 null。
+  List<String>? _parseManualRelative(String raw) => parseExternalRelativePath(raw);
 
   String _currentDisplayName(BuildContext context) {
     if (_pathStack.isEmpty) {
@@ -94,9 +145,10 @@ class _SubtitleLibraryFolderBrowserDialogState
     }).toList();
   }
 
-  void _navigateToFolder(String folderPath) {
+  void _navigateToFolder(String folderPath, List<String> relative) {
     setState(() {
       _pathStack.add(folderPath);
+      _relativeStack.add(relative);
     });
     _loadFolders();
   }
@@ -106,6 +158,45 @@ class _SubtitleLibraryFolderBrowserDialogState
 
     setState(() {
       _pathStack.removeLast();
+      _relativeStack.removeLast();
+    });
+    _loadFolders();
+  }
+
+  Future<void> _enterManualRelativePath() async {
+    final l10n = S.of(context);
+    final raw = await showCommonTextInputDialog(
+      context,
+      title: l10n.subtitleImportSubfolderManualLabel,
+      labelText: l10n.subtitleImportSubfolderManualLabel,
+      confirmLabel: l10n.confirm,
+      hintText: 'Work/CD1',
+      helperText: l10n.subtitleImportSubfolderHelper,
+      validator: (value) {
+        if (value.trim().isEmpty) return null;
+        return _parseManualRelative(value) == null
+            ? l10n.subtitleImportSubfolderInvalid
+            : null;
+      },
+    );
+    if (raw == null || !mounted) return;
+
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _pathStack.clear();
+        _relativeStack.clear();
+      });
+      _loadFolders();
+      return;
+    }
+
+    final parts = _parseManualRelative(trimmed);
+    if (parts == null) return;
+    final candidate = p.join(widget.rootPath, p.joinAll(parts));
+    setState(() {
+      _pathStack.add(candidate);
+      _relativeStack.add(parts);
     });
     _loadFolders();
   }
@@ -152,6 +243,10 @@ class _SubtitleLibraryFolderBrowserDialogState
                               final displayName =
                                   localizedSubtitleFolderTitle(context, name);
                               final path = folder['path'] as String;
+                              final rawRelative = folder['relative'];
+                              final relative = rawRelative is List
+                                  ? rawRelative.whereType<String>().toList()
+                                  : _deriveRelative(path);
 
                               return ListTile(
                                 leading: const Icon(
@@ -160,7 +255,7 @@ class _SubtitleLibraryFolderBrowserDialogState
                                 ),
                                 title: Text(displayName),
                                 trailing: const Icon(Icons.chevron_right),
-                                onTap: () => _navigateToFolder(path),
+                                onTap: () => _navigateToFolder(path, relative),
                               );
                             },
                           ),
@@ -169,6 +264,10 @@ class _SubtitleLibraryFolderBrowserDialogState
               ),
       ),
       actions: [
+        TextButton(
+          onPressed: _enterManualRelativePath,
+          child: Text(S.of(context).subtitleImportSubfolderManualAction),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(S.of(context).cancel),
@@ -187,7 +286,13 @@ class _SubtitleLibraryFolderBrowserDialogState
               foregroundColor: Theme.of(context).colorScheme.onPrimary,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             ),
-            onPressed: () => Navigator.pop(context, _currentPath),
+            onPressed: () => Navigator.pop(
+              context,
+              SubtitleFolderBrowserSelection(
+                path: _currentPath,
+                relative: _currentRelative,
+              ),
+            ),
           ),
         ),
       ],

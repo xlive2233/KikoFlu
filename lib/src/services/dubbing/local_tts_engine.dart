@@ -17,6 +17,7 @@ class LocalVoiceHandle {
     required this.voicePath,
     required this.voiceBytes,
     required this.reused,
+    this.referenceText,
   });
 
   /// 音频身份键（如 `hash:...` / `fp:...` / `work:...:track:...`）。
@@ -28,11 +29,14 @@ class LocalVoiceHandle {
   /// 磁盘音色缓存文件路径。
   final String voicePath;
 
-  /// PKV1 音色字节。
+  /// PKV1 音色字节；HTTP 类引擎不产出字节，传空数组即可。
   final Uint8List voiceBytes;
 
   /// 本次是否直接复用已有缓存（未重新克隆）。
   final bool reused;
+
+  /// 参考音对应的转写文本（仅 VoiceBag 等配对克隆引擎使用，可空）。
+  final String? referenceText;
 }
 
 /// 本地合成播放事件。

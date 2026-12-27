@@ -9,6 +9,7 @@ import '../providers/lyric_provider.dart';
 import '../providers/tts_settings_provider.dart';
 import '../services/cache_service.dart';
 import '../services/dubbing/reference_voice_extractor.dart';
+import '../services/dubbing/voicebag_config.dart';
 import '../utils/local_file_url.dart';
 import '../widgets/settings_section.dart';
 
@@ -549,91 +550,94 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                             ? Theme.of(context).colorScheme.primary
                             : null,
                       ),
-                      title: Text(
-                        backend == LocalTtsBackend.pokkaMini
-                            ? 'Pokka Mini（推荐）'
-                            : '标准 ZipVoice（暂未启用）',
-                      ),
-                      subtitle: Text(
-                        backend == LocalTtsBackend.pokkaMini
-                            ? '无需参考文本，自动克隆当前音频并流式播放'
-                            : '预留备用方式，当前版本暂未启用',
-                      ),
+                      title: Text(backend.displayName),
+                      subtitle: Text(backend.description),
                       onTap: () => ref
                           .read(ttsSettingsProvider.notifier)
                           .setLocalBackend(backend),
                     ),
                   ],
-                  const SettingsDivider(),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Icon(
-                        _modelInstalled == true
-                            ? Icons.check_circle_outline
-                            : Icons.cloud_download_outlined,
-                        size: 20,
-                        color: _modelInstalled == true
-                            ? Colors.green
-                            : Colors.orange,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _modelInstalled == null
-                              ? '正在检查模型状态…'
-                              : (_modelInstalled == true
-                                    ? '模型已就绪（约 145MB）'
-                                    : '模型未下载，首次开启配音时自动下载'),
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_modelBusy || _modelMessage != null) ...[
+                  if (settings.localBackend == LocalTtsBackend.voicebag) ...[
                     const SizedBox(height: 8),
-                    if (_modelBusy)
-                      LinearProgressIndicator(
-                        value: _modelProgress,
-                        color: Colors.orange,
-                      ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _modelMessage ?? '',
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    _VoiceBagConfigFields(
+                      config: settings.voicebagConfig,
+                      onChanged: (next) => ref
+                          .read(ttsSettingsProvider.notifier)
+                          .setVoicebagConfig(next),
                     ),
-                    if (_modelProgress != null)
-                      Text(
-                        '${(_modelProgress! * 100).round()}%',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.orange,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
                   ],
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextButton.icon(
-                          onPressed: _modelBusy ? null : _downloadModel,
-                          icon: const Icon(Icons.download),
-                          label: Text(
-                            _modelInstalled == true ? '校验/重新下载模型' : '立即下载模型',
+                  if (settings.localBackend == LocalTtsBackend.pokkaMini) ...[
+                    const SettingsDivider(),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Icon(
+                          _modelInstalled == true
+                              ? Icons.check_circle_outline
+                              : Icons.cloud_download_outlined,
+                          size: 20,
+                          color: _modelInstalled == true
+                              ? Colors.green
+                              : Colors.orange,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _modelInstalled == null
+                                ? '正在检查模型状态…'
+                                : (_modelInstalled == true
+                                      ? '模型已就绪（约 145MB）'
+                                      : '模型未下载，首次开启配音时自动下载'),
+                            style: const TextStyle(fontSize: 13),
                           ),
                         ),
+                      ],
+                    ),
+                    if (_modelBusy || _modelMessage != null) ...[
+                      const SizedBox(height: 8),
+                      if (_modelBusy)
+                        LinearProgressIndicator(
+                          value: _modelProgress,
+                          color: Colors.orange,
+                        ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _modelMessage ?? '',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
                       ),
-                      if (_modelInstalled == true)
+                      if (_modelProgress != null)
+                        Text(
+                          '${(_modelProgress! * 100).round()}%',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.orange,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
                         Expanded(
                           child: TextButton.icon(
-                            onPressed: _modelBusy ? null : _deleteModel,
-                            icon: const Icon(Icons.delete_outline),
-                            label: const Text('删除模型'),
+                            onPressed: _modelBusy ? null : _downloadModel,
+                            icon: const Icon(Icons.download),
+                            label: Text(
+                              _modelInstalled == true ? '校验/重新下载模型' : '立即下载模型',
+                            ),
                           ),
                         ),
-                    ],
-                  ),
+                        if (_modelInstalled == true)
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: _modelBusy ? null : _deleteModel,
+                              icon: const Icon(Icons.delete_outline),
+                              label: const Text('删除模型'),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -921,6 +925,185 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// VoiceBag 本机 HTTP 引擎配置表单：端点、模型标识、量化变体、推理后端与语言。
+class _VoiceBagConfigFields extends StatefulWidget {
+  const _VoiceBagConfigFields({
+    required this.config,
+    required this.onChanged,
+  });
+
+  final VoiceBagConfig config;
+  final ValueChanged<VoiceBagConfig> onChanged;
+
+  @override
+  State<_VoiceBagConfigFields> createState() => _VoiceBagConfigFieldsState();
+}
+
+class _VoiceBagConfigFieldsState extends State<_VoiceBagConfigFields> {
+  late final TextEditingController _host;
+  late final TextEditingController _port;
+  late final TextEditingController _modelId;
+  late final TextEditingController _backendId;
+  late final TextEditingController _variant;
+  late final TextEditingController _language;
+  late String _backend;
+
+  @override
+  void initState() {
+    super.initState();
+    final config = widget.config;
+    _host = TextEditingController(text: config.host);
+    _port = TextEditingController(text: '${config.port}');
+    _modelId = TextEditingController(text: config.modelId);
+    _backendId = TextEditingController(text: config.backendId);
+    _variant = TextEditingController(text: config.variant);
+    _language = TextEditingController(text: config.language);
+    _backend = config.backend;
+  }
+
+  @override
+  void dispose() {
+    _host.dispose();
+    _port.dispose();
+    _modelId.dispose();
+    _backendId.dispose();
+    _variant.dispose();
+    _language.dispose();
+    super.dispose();
+  }
+
+  void _emit() {
+    final port = int.tryParse(_port.text.trim()) ?? widget.config.port;
+    widget.onChanged(
+      widget.config.copyWith(
+        host: _host.text,
+        port: port,
+        modelId: _modelId.text,
+        backendId: _backendId.text,
+        variant: _variant.text,
+        backend: _backend,
+        language: _language.text,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '本机 VoiceBag 服务需在 App 内开启本地 HTTP API；模型与音色由 VoiceBag 管理，本应用不打包模型。',
+          style: TextStyle(fontSize: 12, color: Colors.grey),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _host,
+                decoration: const InputDecoration(
+                  labelText: '地址',
+                  hintText: '127.0.0.1',
+                  isDense: true,
+                ),
+                onChanged: (_) => _emit(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _port,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '端口',
+                  hintText: '16580',
+                  isDense: true,
+                ),
+                onChanged: (_) => _emit(),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _modelId,
+          decoration: const InputDecoration(
+            labelText: '模型标识（留空用默认模型）',
+            isDense: true,
+          ),
+          onChanged: (_) => _emit(),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _backendId,
+                decoration: const InputDecoration(
+                  labelText: '后端标识',
+                  hintText: 'qwen3',
+                  isDense: true,
+                ),
+                onChanged: (_) => _emit(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _variant,
+                decoration: const InputDecoration(
+                  labelText: '量化变体',
+                  hintText: 'Q4_K_M',
+                  isDense: true,
+                ),
+                onChanged: (_) => _emit(),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _backend,
+                decoration: const InputDecoration(
+                  labelText: '推理后端',
+                  isDense: true,
+                ),
+                items: const ['CPU', 'WEBGPU']
+                    .map((b) => DropdownMenuItem<String>(
+                          value: b,
+                          child: Text(b),
+                        ))
+                    .toList(),
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => _backend = value);
+                  _emit();
+                },
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _language,
+                decoration: const InputDecoration(
+                  labelText: '语言',
+                  hintText: 'zh',
+                  isDense: true,
+                ),
+                onChanged: (_) => _emit(),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

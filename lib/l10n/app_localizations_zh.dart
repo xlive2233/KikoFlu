@@ -2875,6 +2875,19 @@ class SZh extends S {
   String get noSubfoldersHere => '此目录下没有子文件夹';
 
   @override
+  String get subtitleImportSubfolderHelper =>
+      '停留在根目录可导入整个文件夹；也可浏览或输入多级相对路径，如 作品/CD1。';
+
+  @override
+  String get subtitleImportSubfolderManualLabel => '相对路径（可选）';
+
+  @override
+  String get subtitleImportSubfolderManualAction => '输入路径';
+
+  @override
+  String get subtitleImportSubfolderInvalid => '路径无效：只能使用相对层级，不能包含 .. 或绝对路径。';
+
+  @override
   String addedToPlaylist(String name) {
     return '已添加到播放列表「$name」';
   }
@@ -6580,6 +6593,19 @@ class SZhHant extends SZh {
 
   @override
   String get noSubfoldersHere => '此目錄下沒有子資料夾';
+
+  @override
+  String get subtitleImportSubfolderHelper =>
+      '停留在根目錄可匯入整個資料夾；也可瀏覽或輸入多層相對路徑，如 作品/CD1。';
+
+  @override
+  String get subtitleImportSubfolderManualLabel => '相對路徑（選填）';
+
+  @override
+  String get subtitleImportSubfolderManualAction => '輸入路徑';
+
+  @override
+  String get subtitleImportSubfolderInvalid => '路徑無效：只能使用相對層級，不能包含 .. 或絕對路徑。';
 
   @override
   String addedToPlaylist(String name) {

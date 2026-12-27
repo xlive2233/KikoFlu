@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/local_tts_backend.dart';
 import 'package:kikoeru_flutter/src/models/tts_provider.dart';
 import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
+import 'package:kikoeru_flutter/src/services/dubbing/voicebag_config.dart';
 import 'package:kikoeru_flutter/src/services/voice_profile_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -124,6 +125,46 @@ void main() {
     await pumpLoad();
     expect(fresh.state.useLocalEngine, isFalse);
     expect(fresh.state.localBackend, LocalTtsBackend.zipVoice);
+  });
+
+  test('VoiceBag 配置持久化往返；默认后端仍为 Pokka Mini', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(ttsSettingsProvider.notifier);
+    await pumpLoad();
+
+    // 默认链路保持 Pokka Mini，不受 VoiceBag 配置影响。
+    expect(
+      container.read(ttsSettingsProvider).localBackend,
+      LocalTtsBackend.pokkaMini,
+    );
+
+    const config = VoiceBagConfig(
+      host: '127.0.0.1',
+      port: 16580,
+      modelId: 'qwen3-0.6b',
+      backendId: 'qwen3',
+      variant: 'Q4_K_M',
+      backend: 'WEBGPU',
+      language: 'ja',
+    );
+    await notifier.setVoicebagConfig(config);
+
+    final prefs = await SharedPreferences.getInstance();
+    final decoded =
+        jsonDecode(prefs.getString(TtsSettingsNotifier.preferenceKey)!)
+            as Map<String, Object?>;
+    expect(decoded['localBackend'], 'pokkaMini');
+    final stored = decoded['voicebagConfig'] as Map<String, Object?>;
+    expect(stored['port'], 16580);
+    expect(stored['backend'], 'WEBGPU');
+    expect(stored['modelId'], 'qwen3-0.6b');
+
+    final fresh = TtsSettingsNotifier(prefs: prefs);
+    await pumpLoad();
+    expect(fresh.state.localBackend, LocalTtsBackend.pokkaMini);
+    expect(fresh.state.voicebagConfig.modelId, 'qwen3-0.6b');
+    expect(fresh.state.voicebagConfig.backend, 'WEBGPU');
   });
 
   test('依赖服务 Provider 可被读取', () async {

@@ -842,6 +842,34 @@ void main() {
     },
   );
 
+  test(
+    'folder import keeps the selected subdirectory prefix in the library tree',
+    () async {
+      final source = fs.directory('/external/RJ123456/CD1');
+      await source.create(recursive: true);
+      await fs.file('${source.path}/sub.lrc').writeAsString('prefix-content');
+
+      final importer = SubtitleLibraryImport(storage);
+      await storage.access(() async {
+        await importer.folder(
+          source,
+          relativePrefix: ['RJ123456'],
+        );
+      });
+
+      expect(importer.imported, 1);
+      expect(importer.errors, 0);
+      final rows = await library.getAllFiles();
+      expect(rows, hasLength(1));
+      final relative = rows.single['relative_path'] as String;
+      expect(relative, '已解析/RJ123456/CD1/sub.lrc');
+      expect(
+        await fs.file('$root/$relative').readAsString(),
+        'prefix-content',
+      );
+    },
+  );
+
   for (final version in [1, 2]) {
     test(
       'v$version SQLite upgrade preserves IDs, all metadata and old missing rows',

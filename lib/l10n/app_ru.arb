@@ -960,6 +960,10 @@
   "goToParent": "На уровень выше",
   "moveToTarget": "Переместить в: {name}",
   "noSubfoldersHere": "В этой директории нет подпапок",
+  "subtitleImportSubfolderHelper": "Оставайтесь в корне, чтобы импортировать всю папку, либо выберите подпапку или введите вложенный относительный путь, например Work/CD1.",
+  "subtitleImportSubfolderManualLabel": "Относительный путь (необязательно)",
+  "subtitleImportSubfolderManualAction": "Ввести путь",
+  "subtitleImportSubfolderInvalid": "Неверный путь: используйте только относительные сегменты, без «..» и абсолютного пути.",
 
   "addedToPlaylist": "Добавлено в плейлист \"{name}\"",
   "removedFromPlaylist": "Удалено из плейлиста \"{name}\"",

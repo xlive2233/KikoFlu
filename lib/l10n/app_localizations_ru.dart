@@ -2978,6 +2978,21 @@ class SRu extends S {
   String get noSubfoldersHere => 'В этой директории нет подпапок';
 
   @override
+  String get subtitleImportSubfolderHelper =>
+      'Оставайтесь в корне, чтобы импортировать всю папку, либо выберите подпапку или введите вложенный относительный путь, например Work/CD1.';
+
+  @override
+  String get subtitleImportSubfolderManualLabel =>
+      'Относительный путь (необязательно)';
+
+  @override
+  String get subtitleImportSubfolderManualAction => 'Ввести путь';
+
+  @override
+  String get subtitleImportSubfolderInvalid =>
+      'Неверный путь: используйте только относительные сегменты, без «..» и абсолютного пути.';
+
+  @override
   String addedToPlaylist(String name) {
     return 'Добавлено в плейлист \"$name\"';
   }

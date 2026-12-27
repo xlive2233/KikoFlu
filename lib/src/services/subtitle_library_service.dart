@@ -232,6 +232,28 @@ class SubtitleLibraryService {
     );
     return folders;
   }
+
+  /// 计算 [selectedPath] 相对 [rootPath] 的层级组件列表。
+  ///
+  /// 用于 Android SAF：原生选择根目录后，用户在应用内浏览到某一级子目录，
+  /// 这里把所选子目录的上层路径还原成组件列表，交给导入器在库内目录结构中保留。
+  /// [selectedPath] 等于根目录时返回空列表（导入整棵来源树）。
+  static List<String> externalRelativePrefix(
+    String rootPath,
+    String selectedPath,
+  ) {
+    if (rootPath.isEmpty ||
+        selectedPath.isEmpty ||
+        p.equals(rootPath, selectedPath)) {
+      return const [];
+    }
+    final rel = p.relative(selectedPath, from: rootPath);
+    final parts = p.split(rel);
+    if (parts.contains('..')) {
+      throw const SubtitleStoragePathException('所选子目录跳出了来源根目录');
+    }
+    return parts.where((part) => part.isNotEmpty).toList();
+  }
   @Deprecated('Use getSubFolders for lazy loading instead')
   static Future<List<Map<String, dynamic>>> getAvailableFolders() async {
     final root = await getSubtitleLibraryDirectory();
@@ -296,6 +318,19 @@ class SubtitleLibraryService {
   /// [relativePrefix] 仅用于 Android SAF：原生选择根目录后，用户在应用内继续
   /// 浏览/输入到某一级子目录时，把上层相对层级传给导入器，使库内目录结构保留
   /// 所选子目录的完整路径。桌面等平台由系统目录选择器直接给出绝对路径。
+  /// Android SAF：先由原生目录选择器拿到缓存根目录。
+  ///
+  /// 返回的 [AndroidSubtitleDirectorySelection.path] 是缓存根路径；调用方随后可以
+  /// 用 [getExternalSubFolders] 在应用内继续浏览到具体子目录，确认后再调用
+  /// [importFolderFromSource] 完成导入。不再使用时必须调用 [releaseAndroidDirectory]
+  /// 释放 SAF 授权令牌。
+  static Future<AndroidSubtitleDirectorySelection?> pickAndroidDirectory() =>
+      _androidPicker.pick(allowedExtensions: _extensions);
+
+  /// 释放 [pickAndroidDirectory] 返回的 SAF 授权令牌。
+  static Future<void> releaseAndroidDirectory(String token) =>
+      _androidPicker.release(token);
+
   static Future<ImportResult> importFolder({
     void Function(int)? onProgress,
     List<String> relativePrefix = const [],
@@ -315,8 +350,34 @@ class SubtitleLibraryService {
       if (path == null) {
         return const ImportResult(status: SubtitleImportStatus.cancelled);
       }
+      return await importFolderFromSource(
+        sourcePath: path,
+        relativePrefix: relativePrefix,
+        onProgress: onProgress,
+        nativeErrorCount: android?.errorCount ?? 0,
+      );
+    } catch (e) {
+      return _failure(e);
+    } finally {
+      if (android != null) await _androidPicker.release(android.token);
+    }
+  }
+
+  /// 导入已经确定的来源目录（应用内浏览子目录后的最终路径）。
+  ///
+  /// [sourcePath] 是来源目录绝对路径；[relativePrefix] 是所选子目录相对来源根目录
+  /// 的上层层级组件，导入器会把它拼入库内相对路径，保留完整层级。桌面等平台的系统
+  /// 目录选择器直接给出绝对路径，不需要前缀。[nativeErrorCount] 汇总 Android SAF
+  /// 原生扫描阶段跳过/出错的字幕条目数。
+  static Future<ImportResult> importFolderFromSource({
+    required String sourcePath,
+    List<String> relativePrefix = const [],
+    int nativeErrorCount = 0,
+    void Function(int)? onProgress,
+  }) async {
+    try {
       return await withStorage((s) async {
-        final source = await Directory(path!).resolveSymbolicLinks();
+        final source = await Directory(sourcePath).resolveSymbolicLinks();
         final root = await Directory(s.rootPath).resolveSymbolicLinks();
         if (p.equals(source, root) ||
             p.isWithin(source, root) ||
@@ -325,19 +386,17 @@ class SubtitleLibraryService {
         }
         final importer = SubtitleLibraryImport(s, onProgress: onProgress);
         await importer.folder(
-          Directory(path),
+          Directory(sourcePath),
           relativePrefix: relativePrefix,
         );
         _cacheUpdateController.add(null);
         return _result(
           importer.imported,
-          importer.errors + (android?.errorCount ?? 0),
+          importer.errors + nativeErrorCount,
         );
       });
     } catch (e) {
       return _failure(e);
-    } finally {
-      if (android != null) await _androidPicker.release(android.token);
     }
   }
 

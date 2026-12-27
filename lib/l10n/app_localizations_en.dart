@@ -2968,6 +2968,20 @@ class SEn extends S {
   String get noSubfoldersHere => 'No subfolders in this directory';
 
   @override
+  String get subtitleImportSubfolderHelper =>
+      'Stay at the root to import the whole folder, or browse or enter nested relative paths such as Work/CD1.';
+
+  @override
+  String get subtitleImportSubfolderManualLabel => 'Relative path (optional)';
+
+  @override
+  String get subtitleImportSubfolderManualAction => 'Enter path';
+
+  @override
+  String get subtitleImportSubfolderInvalid =>
+      'Invalid path: use relative segments only, without \'..\' or an absolute path.';
+
+  @override
   String addedToPlaylist(String name) {
     return 'Added to playlist \"$name\"';
   }

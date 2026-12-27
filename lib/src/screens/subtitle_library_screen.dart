@@ -265,8 +265,47 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   }
 
   Future<void> _importFolder() async {
-    // 显示动态进度对话框
-    final updateProgress = _showProgressDialog(S.of(context).preparingImport);
+    final l10n = S.of(context);
+    if (Platform.isAndroid) {
+      // Android SAF：原生先选择缓存根目录，再在应用内浏览/输入到具体子目录。
+      final android = await SubtitleLibraryService.pickAndroidDirectory();
+      if (!mounted) return;
+      if (android == null) return;
+
+      SubtitleFolderBrowserSelection? selected;
+      if (mounted) {
+        selected = await showDialog<SubtitleFolderBrowserSelection>(
+          context: context,
+          builder: (dialogContext) => SubtitleLibraryFolderBrowserDialog(
+            rootPath: android.path,
+            folderLoader: (parent) => SubtitleLibraryService
+                .getExternalSubFolders(android.path, parent),
+          ),
+        );
+      }
+
+      if (selected == null) {
+        await SubtitleLibraryService.releaseAndroidDirectory(android.token);
+        return;
+      }
+      if (!mounted) return;
+
+      final updateProgress = _showProgressDialog(l10n.preparingImport);
+      final result = await SubtitleLibraryService.importFolderFromSource(
+        sourcePath: selected.path,
+        relativePrefix: selected.relative,
+        onProgress: updateProgress,
+      );
+      await SubtitleLibraryService.releaseAndroidDirectory(android.token);
+
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      await _handleFolderImportResult(result);
+      return;
+    }
+
+    // 桌面等平台：保持系统目录选择器直接给出绝对路径，不弹应用内浏览框。
+    final updateProgress = _showProgressDialog(l10n.preparingImport);
 
     final result = await SubtitleLibraryService.importFolder(
       onProgress: updateProgress,
@@ -276,6 +315,10 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
 
     // 关闭加载对话框
     Navigator.of(context).pop();
+    await _handleFolderImportResult(result);
+  }
+
+  Future<void> _handleFolderImportResult(ImportResult result) async {
     if (result.status == SubtitleImportStatus.cancelled) return;
 
     if (result.success) {
@@ -685,7 +728,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
 
     if (!mounted) return;
 
-    final selectedFolder = await showDialog<String>(
+    final selectedFolder = await showDialog<SubtitleFolderBrowserSelection>(
       context: context,
       builder: (context) => SubtitleLibraryFolderBrowserDialog(
         rootPath: root,
@@ -695,7 +738,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
 
     if (selectedFolder == null) return;
 
-    final success = await SubtitleLibraryService.move(itemPath, selectedFolder);
+    final success = await SubtitleLibraryService.move(itemPath, selectedFolder.path);
 
     if (!mounted) return;
 
