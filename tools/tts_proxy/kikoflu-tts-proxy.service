@@ -1,0 +1,37 @@
+# KikoFlu Fish Audio TTS 代理 —— systemd 示例单元（仅模板，默认不安装、不启用）。
+#
+# 安装步骤（确认本文件内容无误后再执行）：
+#   sudo cp tools/tts_proxy/kikoflu-tts-proxy.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kikoflu-tts-proxy.service
+#
+# 查看日志：
+#   journalctl -u kikoflu-tts-proxy.service -f
+#
+# 注意：
+# - User 应改为实际运行代理的普通用户；不要用 root 运行业务代理。
+# - WorkingDirectory 指向仓库根目录；ExecStart 的 python3 路径按主机实际情况调整。
+# - 配置目录默认 ~/.config/kikoflu（即该 User 的家目录下）。
+# - 如需监听局域网，改 --host；公网访问请务必经 TLS 反向代理并限制来源。
+
+[Unit]
+Description=KikoFlu Fish Audio TTS proxy (key stays server-side)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/projects/KikoFlu
+ExecStart=/usr/bin/python3 tools/tts_proxy/fish_proxy.py --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+# 安全加固（按需保留）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+
+[Install]
+WantedBy=multi-user.target

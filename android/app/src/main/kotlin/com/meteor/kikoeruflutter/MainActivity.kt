@@ -13,6 +13,7 @@ import java.net.URI
 class MainActivity : AudioServiceActivity() {
     private var floatingLyricPlugin: FloatingLyricPlugin? = null
     private var audioHapticsBridge: AudioHapticsBridge? = null
+    private var audioSliceBridge: AudioSliceBridge? = null
     private var subtitleDirectoryPicker: SubtitleDirectoryPicker? = null
     private val screenAwakeChannelName = "com.meteor.kikoeruflutter/screen_awake"
     private val systemProxyChannelName = "com.meteor.kikoeruflutter/system_proxy"
@@ -29,6 +30,10 @@ class MainActivity : AudioServiceActivity() {
         floatingLyricPlugin?.attachChannel(channel)
         channel.setMethodCallHandler(floatingLyricPlugin)
         audioHapticsBridge = AudioHapticsBridge(
+            context = this,
+            messenger = flutterEngine.dartExecutor.binaryMessenger
+        )
+        audioSliceBridge = AudioSliceBridge(
             context = this,
             messenger = flutterEngine.dartExecutor.binaryMessenger
         )
@@ -109,6 +114,8 @@ class MainActivity : AudioServiceActivity() {
         // floatingLyricPlugin?.cleanup()
         audioHapticsBridge?.dispose()
         audioHapticsBridge = null
+        audioSliceBridge?.dispose()
+        audioSliceBridge = null
         subtitleDirectoryPicker?.dispose()
         subtitleDirectoryPicker = null
         super.onDestroy()

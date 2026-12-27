@@ -130,6 +130,10 @@ class AudioPlayerService {
   double _audioGainDecibels = AudioGainSettings.defaultDecibels;
   bool _audioPassthroughEnabled = false;
 
+  // 配音压低（ducking）系数：1.0 表示不压低；配音句内由配音控制器叠加，
+  // 句尾 / 暂停 / 切曲时通过 [restoreDuckVolume] 恢复为 1.0。
+  double _duckVolume = 1.0;
+
   // Stream controllers
   final StreamController<List<AudioTrack>> _queueController =
       StreamController.broadcast();
@@ -1304,6 +1308,19 @@ class AudioPlayerService {
     await _applyOutputLevel();
   }
 
+  /// 配音压低原声：主声道有效音量再乘以 [factor]（夹取 0.0–1.0）。
+  /// 只叠加在现有用户音量 / 增益乘法链末尾，不改动 LoudnessEnhancer 正向增益。
+  void setDuckVolume(double factor) {
+    _duckVolume = factor.clamp(0.0, 1.0).toDouble();
+    unawaited(_applyOutputLevel());
+  }
+
+  /// 清除 ducking 系数，恢复原声正常音量。
+  void restoreDuckVolume() {
+    _duckVolume = 1.0;
+    unawaited(_applyOutputLevel());
+  }
+
   Future<void> _applyOutputLevel() async {
     final gainDecibels = _audioPassthroughEnabled
         ? AudioGainSettings.defaultDecibels
@@ -1315,25 +1332,27 @@ class AudioPlayerService {
         await enhancer.setTargetGain(math.max(gainDecibels, 0));
         await enhancer.setEnabled(gainDecibels > 0);
       }
-      final effectiveVolume = gainDecibels < 0
+      final baseVolume = gainDecibels < 0
           ? _userVolume * AudioGainSettings.linearMultiplier(gainDecibels)
           : _userVolume;
+      final effectiveVolume = baseVolume * _duckVolume;
       await _player.setVolume(effectiveVolume);
       return;
     }
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      final effectiveVolume =
+      final baseVolume =
           _userVolume * AudioGainSettings.linearMultiplier(gainDecibels);
+      final effectiveVolume = baseVolume * _duckVolume;
       await _player.setVolume(effectiveVolume);
       return;
     }
 
     // AVPlayer cannot boost above its native 1.0 ceiling, but attenuation is
     // reliable. Ignore positive values instead of pretending they work.
-    final effectiveVolume =
-        _userVolume *
+    final baseVolume = _userVolume *
         AudioGainSettings.linearMultiplier(math.min(gainDecibels, 0));
+    final effectiveVolume = baseVolume * _duckVolume;
     await _player.setVolume(effectiveVolume);
   }
 

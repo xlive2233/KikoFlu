@@ -9,7 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/work.dart';
 import '../providers/audio_provider.dart';
 import '../providers/auth_provider.dart';
+import '../providers/dubbing_provider.dart';
+import '../services/dubbing/dubbing_controller.dart';
 import '../providers/lyric_provider.dart';
+import '../providers/tts_settings_provider.dart';
 import '../utils/local_file_url.dart';
 import '../utils/system_ui_style.dart';
 import '../widgets/player/player_cover_widget.dart';
@@ -304,6 +307,7 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                   tooltip: S.of(context).fullscreenLyrics,
                 ),
                 _buildLyricTranslateAppBarButton(context),
+                _buildDubbingAppBarButton(context),
               ],
             );
           },
@@ -956,6 +960,51 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                       ? Theme.of(context).colorScheme.primary
                       : null,
                 ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDubbingAppBarButton(BuildContext context) {
+    return Consumer(
+      builder: (context, ref, child) {
+        final settings = ref.watch(ttsSettingsProvider);
+        final dubbingState = ref.watch(dubbingStateProvider);
+
+        final String tooltip;
+        if (!settings.dubbingEnabled) {
+          tooltip = '配音：关';
+        } else {
+          switch (dubbingState.status) {
+            case DubbingStatus.synthesizing:
+              tooltip = '配音：合成中';
+              break;
+            case DubbingStatus.playing:
+              tooltip = '配音：播放中';
+              break;
+            case DubbingStatus.error:
+              tooltip = '配音：出错';
+              break;
+            case DubbingStatus.disabled:
+            case DubbingStatus.idle:
+              tooltip = '配音：开';
+              break;
+          }
+        }
+
+        return IconButton(
+          tooltip: tooltip,
+          onPressed: () {
+            ref
+                .read(ttsSettingsProvider.notifier)
+                .setDubbingEnabled(!settings.dubbingEnabled);
+          },
+          icon: Icon(
+            Icons.record_voice_over,
+            color: settings.dubbingEnabled
+                ? Theme.of(context).colorScheme.primary
+                : null,
+          ),
         );
       },
     );

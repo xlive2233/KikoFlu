@@ -1,0 +1,244 @@
+// TTS / 配音设置状态（方案 §2.3 TtsSettings + TtsSettingsNotifier）。
+// 整块 JSON 落 prefs 键 `tts_settings_v1`；依赖服务通过下方 Provider 暴露给运行时/UI 子任务。
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/tts_provider.dart';
+import '../services/dubbing/dubbing_synthesizer.dart';
+import '../services/dubbing/tts_gateway.dart';
+import '../services/tts_cache_service.dart';
+import '../services/voice_profile_store.dart';
+
+/// 配音设置数据模型。
+class TtsSettings {
+  final bool dubbingEnabled;
+  final String activeProviderId;
+  final List<TtsProviderConfig> providers;
+  final String? defaultVoiceProfileId;
+  final double duckVolume;
+  final bool preferTranslatedText;
+  final int prefetchAhead;
+  final bool cacheEnabled;
+
+  const TtsSettings({
+    this.dubbingEnabled = false,
+    this.activeProviderId = 'fish-default',
+    this.providers = const <TtsProviderConfig>[],
+    this.defaultVoiceProfileId,
+    this.duckVolume = 0.25,
+    this.preferTranslatedText = true,
+    this.prefetchAhead = 1,
+    this.cacheEnabled = true,
+  });
+
+  /// 默认直连 Fish Audio 的 provider。
+  /// baseUrl 可改为自建代理地址；apiKey 存本机设置，由用户填写；
+  /// proxyToken 仅在自建代理时填写，可留空。
+  static const TtsProviderConfig defaultFishProvider = TtsProviderConfig(
+    id: 'fish-default',
+    name: 'Fish Audio',
+    protocol: TtsProtocolType.fishAudio,
+    baseUrl: 'https://api.fish.audio',
+    model: 's3-pro-free',
+    apiKey: '',
+    proxyToken: '',
+    enabled: true,
+  );
+
+  TtsProviderConfig? get activeProvider {
+    for (final provider in providers) {
+      if (provider.id == activeProviderId) return provider;
+    }
+    return null;
+  }
+
+  TtsSettings copyWith({
+    bool? dubbingEnabled,
+    String? activeProviderId,
+    List<TtsProviderConfig>? providers,
+    String? defaultVoiceProfileId,
+    bool clearDefaultVoiceProfileId = false,
+    double? duckVolume,
+    bool? preferTranslatedText,
+    int? prefetchAhead,
+    bool? cacheEnabled,
+  }) {
+    return TtsSettings(
+      dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
+      activeProviderId: activeProviderId ?? this.activeProviderId,
+      providers: providers ?? this.providers,
+      defaultVoiceProfileId: clearDefaultVoiceProfileId
+          ? null
+          : (defaultVoiceProfileId ?? this.defaultVoiceProfileId),
+      duckVolume: duckVolume ?? this.duckVolume,
+      preferTranslatedText: preferTranslatedText ?? this.preferTranslatedText,
+      prefetchAhead: prefetchAhead ?? this.prefetchAhead,
+      cacheEnabled: cacheEnabled ?? this.cacheEnabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'dubbingEnabled': dubbingEnabled,
+      'activeProviderId': activeProviderId,
+      'providers': providers.map((e) => e.toJson()).toList(),
+      'defaultVoiceProfileId': defaultVoiceProfileId,
+      'duckVolume': duckVolume,
+      'preferTranslatedText': preferTranslatedText,
+      'prefetchAhead': prefetchAhead,
+      'cacheEnabled': cacheEnabled,
+    };
+  }
+
+  factory TtsSettings.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const TtsSettings();
+    final rawProviders = json['providers'];
+    final providers = <TtsProviderConfig>[];
+    if (rawProviders is List) {
+      for (final item in rawProviders) {
+        if (item is Map<String, Object?>) {
+          providers.add(TtsProviderConfig.fromJson(item));
+        }
+      }
+    }
+    return TtsSettings(
+      dubbingEnabled: json['dubbingEnabled'] == true,
+      activeProviderId: json['activeProviderId']?.toString() ?? 'fish-default',
+      providers: providers,
+      defaultVoiceProfileId: json['defaultVoiceProfileId']?.toString(),
+      duckVolume: (json['duckVolume'] as num?)?.toDouble() ?? 0.25,
+      preferTranslatedText: json['preferTranslatedText'] != false,
+      prefetchAhead: (json['prefetchAhead'] as num?)?.toInt() ?? 1,
+      cacheEnabled: json['cacheEnabled'] != false,
+    );
+  }
+}
+
+class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
+  static const String preferenceKey = 'tts_settings_v1';
+
+  TtsSettingsNotifier({SharedPreferences? prefs})
+      : _prefs = prefs,
+        super(const TtsSettings()) {
+    _loadSettings();
+  }
+
+  final SharedPreferences? _prefs;
+
+  Future<SharedPreferences> _getPrefs() async =>
+      _prefs ?? await SharedPreferences.getInstance();
+
+  Future<void> _loadSettings() async {
+    try {
+      final prefs = await _getPrefs();
+      final raw = prefs.getString(preferenceKey);
+      if (raw == null || raw.isEmpty) {
+        state = _withDefaultProvider(state);
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, Object?>) {
+        var settings = TtsSettings.fromJson(decoded);
+        settings = _withDefaultProvider(settings);
+        state = settings;
+      }
+    } catch (_) {
+      // 容错：损坏配置回退默认。
+      state = _withDefaultProvider(state);
+    }
+  }
+
+  TtsSettings _withDefaultProvider(TtsSettings settings) {
+    final exists = settings.providers
+        .any((p) => p.id == TtsSettings.defaultFishProvider.id);
+    if (exists) return settings;
+    final providers = [...settings.providers, TtsSettings.defaultFishProvider];
+    return settings.copyWith(providers: providers);
+  }
+
+  Future<void> _persist(TtsSettings settings) async {
+    state = settings;
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setString(preferenceKey, jsonEncode(settings.toJson()));
+    } catch (_) {
+      // 写入失败不回滚内存状态，沿用现有 LLM 设置容错风格。
+    }
+  }
+
+  Future<void> updateSettings(TtsSettings settings) => _persist(settings);
+
+  Future<void> upsertProvider(TtsProviderConfig provider) async {
+    final providers = [...state.providers];
+    final index = providers.indexWhere((p) => p.id == provider.id);
+    if (index >= 0) {
+      providers[index] = provider;
+    } else {
+      providers.add(provider);
+    }
+    var activeId = state.activeProviderId;
+    if (activeId.isEmpty || !providers.any((p) => p.id == activeId)) {
+      activeId = provider.id;
+    }
+    await _persist(state.copyWith(providers: providers, activeProviderId: activeId));
+  }
+
+  Future<void> removeProvider(String id) async {
+    final providers = state.providers.where((p) => p.id != id).toList();
+    var activeId = state.activeProviderId;
+    if (activeId == id) {
+      activeId = providers.isNotEmpty ? providers.first.id : '';
+    }
+    await _persist(state.copyWith(providers: providers, activeProviderId: activeId));
+  }
+
+  Future<void> setActiveProvider(String providerId) =>
+      _persist(state.copyWith(activeProviderId: providerId));
+
+  Future<void> setDubbingEnabled(bool enabled) =>
+      _persist(state.copyWith(dubbingEnabled: enabled));
+
+  Future<void> setDuckVolume(double volume) =>
+      _persist(state.copyWith(duckVolume: volume.clamp(0.0, 1.0)));
+
+  Future<void> preferTranslatedText(bool value) =>
+      _persist(state.copyWith(preferTranslatedText: value));
+
+  Future<void> prefetchAhead(int value) =>
+      _persist(state.copyWith(prefetchAhead: value < 0 ? 0 : value));
+
+  Future<void> setDefaultVoiceProfile(String? profileId) =>
+      _persist(state.copyWith(
+        defaultVoiceProfileId: profileId,
+        clearDefaultVoiceProfileId: profileId == null,
+      ));
+
+  Future<void> setCacheEnabled(bool enabled) =>
+      _persist(state.copyWith(cacheEnabled: enabled));
+}
+
+final ttsSettingsProvider =
+    StateNotifierProvider<TtsSettingsNotifier, TtsSettings>((ref) {
+  return TtsSettingsNotifier();
+});
+
+// ---- 依赖服务 Provider（运行时/UI 子任务按这些名字引用）----
+
+final ttsGatewayProvider = Provider<TtsGateway>((ref) => TtsGateway());
+
+final ttsCacheServiceProvider = Provider<TtsCacheService>(
+  (ref) => TtsCacheService(),
+);
+
+final voiceProfileStoreProvider = Provider<VoiceProfileStore>(
+  (ref) => VoiceProfileStore(),
+);
+
+final dubbingSynthesizerProvider = Provider<DubbingSynthesizer>(
+  (ref) => DubbingSynthesizer(
+    gateway: ref.read(ttsGatewayProvider),
+    cache: ref.read(ttsCacheServiceProvider),
+  ),
+);

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/app_localizations.dart';
 import 'audio_format_settings_screen.dart';
 import 'blocked_items_screen.dart';
+import 'dubbing_settings_screen.dart';
 import 'llm_settings_screen.dart';
 import '../models/audio_gain_settings.dart';
 import '../models/audio_tap_playlist_mode.dart';
@@ -460,6 +461,18 @@ class PreferencesScreen extends ConsumerWidget {
                     );
                   },
                 ),
+              SettingsNavigationTile(
+                icon: Icons.record_voice_over,
+                title: '中文配音（TTS）',
+                subtitle: '按字幕逐句朗读，播放时自动压低原声',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (context) => const DubbingSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
             ],
           ),
           const SizedBox(height: 16),

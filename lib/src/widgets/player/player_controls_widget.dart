@@ -11,6 +11,7 @@ import '../../utils/string_utils.dart';
 import '../responsive_dialog.dart';
 import '../subtitle_adjustment_dialog.dart';
 import '../volume_control.dart';
+import '../../screens/dubbing_settings_screen.dart';
 import 'sleep_timer_button.dart';
 import 'sleep_timer_dialog.dart';
 import '../../../l10n/app_localizations.dart';
@@ -136,6 +137,20 @@ class _PlayerControlsWidgetState extends ConsumerState<PlayerControlsWidget> {
       builder: (context) => StatefulBuilder(
         builder: (context, setState) => BottomSheetMenu(
           children: [
+            ListTile(
+              leading: const Icon(Icons.record_voice_over),
+              title: const Text('生成配音音色'),
+              subtitle: const Text('从当前曲目或本地音频克隆参考音色'),
+              onTap: () {
+                Navigator.of(context).pop();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (context) => const DubbingSettingsScreen(),
+                  ),
+                );
+              },
+            ),
+            const Divider(),
             ...moreButtons.map((buttonType) {
               return _buildMenuItemForButton(
                   context, ref, buttonType, setState);
