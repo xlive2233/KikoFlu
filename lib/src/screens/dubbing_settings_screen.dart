@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/local_tts_backend.dart';
 import '../models/tts_provider.dart';
 import '../providers/audio_provider.dart';
+import '../providers/dubbing_provider.dart';
 import '../providers/lyric_provider.dart';
 import '../providers/tts_settings_provider.dart';
 import '../services/cache_service.dart';
@@ -37,6 +39,105 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   TtsProtocolType _protocol = TtsProtocolType.fishAudio;
 
   final TextEditingController _testTextController = TextEditingController();
+
+  bool? _modelInstalled;
+  bool _modelBusy = false;
+  double? _modelProgress;
+  String? _modelMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_refreshModelStatus);
+  }
+
+  Future<void> _refreshModelStatus() async {
+    try {
+      final installed = await ref.read(pokkaModelManagerProvider).isInstalled();
+      if (!mounted) return;
+      setState(() => _modelInstalled = installed);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _modelInstalled = false);
+    }
+  }
+
+  Future<void> _downloadModel() async {
+    if (_modelBusy) return;
+    setState(() {
+      _modelBusy = true;
+      _modelProgress = null;
+      _modelMessage = '正在准备下载语音模型…';
+    });
+    try {
+      await ref.read(pokkaModelManagerProvider).ensureInstalled(
+        onProgress: (progress, message) {
+          if (!mounted) return;
+          setState(() {
+            _modelProgress = progress;
+            _modelMessage = message;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _modelBusy = false;
+        _modelInstalled = true;
+        _modelProgress = 1.0;
+        _modelMessage = '本地语音模型已就绪';
+      });
+      _showSnackBar('本地语音模型已就绪');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _modelBusy = false;
+        _modelInstalled = false;
+        _modelMessage = error.toString();
+      });
+      _showSnackBar('模型下载失败：$error');
+    }
+  }
+
+  Future<void> _deleteModel() async {
+    if (_modelBusy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除本地语音模型？'),
+        content: const Text('删除后下次开启配音会重新下载约 145MB 模型；已克隆的本地音色缓存保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _modelBusy = true;
+      _modelMessage = '正在删除本地语音模型…';
+    });
+    try {
+      await ref.read(pokkaModelManagerProvider).deleteInstalled();
+      if (!mounted) return;
+      setState(() {
+        _modelBusy = false;
+        _modelInstalled = false;
+        _modelProgress = null;
+        _modelMessage = null;
+      });
+      _showSnackBar('已删除本地语音模型');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _modelBusy = false);
+      _showSnackBar('删除模型失败：$error');
+    }
+  }
 
   @override
   void dispose() {
@@ -417,8 +518,8 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                   SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      '默认直连 Fish Audio（api.fish.audio），API Key 只保存在本机设置；'
-                      '免费档 s3-pro-free 可能将参考音与文本用于模型改进，测试音色请勿使用私密素材。',
+                      '默认使用端内 Pokka Mini 本地克隆配音：无需 API Key、无需参考文本，首次开启自动下载约 145MB 模型，按当前音频自动切片克隆并在本机流式合成。'
+                      '下方 Fish Audio 服务与音色列表仅作高级兼容/备用；Fish 直连的 API Key 只保存在本机设置。',
                       style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                   ),
@@ -432,7 +533,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
               SettingsSwitchTile(
                 icon: Icons.record_voice_over,
                 title: '启用中文配音',
-                subtitle: '播放时按字幕时间轴逐句朗读，原声自动压低',
+                subtitle: '播放时按字幕时间轴逐句本地朗读，原声自动压低；首次自动下载模型并克隆当前音频音色',
                 value: settings.dubbingEnabled,
                 onChanged: (enabled) =>
                     ref.read(ttsSettingsProvider.notifier).setDubbingEnabled(enabled),
@@ -446,11 +547,135 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.bolt, color: Colors.deepOrange),
+                      SizedBox(width: 8),
+                      Text(
+                        '端内本地配音（自动切片克隆）',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    '整体流程全自动：从当前音频字幕时间轴自动切取 3–8 秒人声 → 本地克隆音色 → 按字幕逐句流式合成并播放。'
+                    '同一音频只克隆一次并缓存复用；同一作品内不同音频分别克隆；切歌时若配音开启会自动克隆新音频并继续。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('本地后端', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  for (final backend in LocalTtsBackend.values) ...[
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        settings.localBackend == backend
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_off,
+                        color: settings.localBackend == backend
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                      title: Text(backend.displayName),
+                      subtitle: Text(backend.description),
+                      onTap: () => ref
+                          .read(ttsSettingsProvider.notifier)
+                          .setLocalBackend(backend),
+                    ),
+                  ],
+                  const SettingsDivider(),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(
+                        _modelInstalled == true
+                            ? Icons.check_circle_outline
+                            : Icons.cloud_download_outlined,
+                        size: 20,
+                        color: _modelInstalled == true
+                            ? Colors.green
+                            : Colors.orange,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _modelInstalled == null
+                              ? '正在检查模型状态…'
+                              : (_modelInstalled == true
+                                  ? '模型已就绪（Pokka Mini Q8，约 145MB）'
+                                  : '模型未下载，首次开启配音时自动下载'),
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_modelBusy || _modelMessage != null) ...[
+                    const SizedBox(height: 8),
+                    if (_modelBusy)
+                      LinearProgressIndicator(
+                        value: _modelProgress,
+                        color: Colors.orange,
+                      ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _modelMessage ?? '',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    if (_modelProgress != null)
+                      Text(
+                        '${(_modelProgress! * 100).round()}%',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.orange,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: _modelBusy ? null : _downloadModel,
+                          icon: const Icon(Icons.download),
+                          label: Text(_modelInstalled == true ? '校验/重新下载模型' : '立即下载模型'),
+                        ),
+                      ),
+                      if (_modelInstalled == true)
+                        Expanded(
+                          child: TextButton.icon(
+                            onPressed: _modelBusy ? null : _deleteModel,
+                            icon: const Icon(Icons.delete_outline),
+                            label: const Text('删除模型'),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const Text(
+                    '后端来源：bgub/pokka（Apache-2.0，纯 CPU Rust 运行时），模型官方包 pokka-mini-q8；自动下载优先国内可访问镜像，失败自动切换备用源。',
+                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SettingsSectionCard(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text(
-                        '配音服务',
+                        '配音服务（Fish 高级兼容/备用）',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -526,7 +751,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         .setDuckVolume(TtsSettings.duckLevelToFactor(level)),
                   ),
                   const Text(
-                    '0% 不压低；100% 配音句内原声完全静音，句间隙自动恢复正常音量。',
+                    '0% 不压低；100% 时在配音开启且播放期间，原声全程保持静音（句间、合成等待、拖动、暂停都不恢复），仅关闭配音或出错时恢复。',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ],
@@ -544,7 +769,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        '音色列表',
+                        'Fish 音色列表（仅关闭本地配音时使用）',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -636,7 +861,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    '测试合成',
+                    'Fish 测试合成（本地模式无需使用）',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,

@@ -1,0 +1,14 @@
+[package]
+name = "pokka-jni"
+version = "1.0.6"
+edition = "2021"
+license = "Apache-2.0"
+description = "KikoFlu Android JNI wrapper for the Apache-2.0 pokka-core CPU runtime"
+
+[lib]
+name = "pokka_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+pokka-core = { path = "../pokka-core", default-features = false, features = ["parallel"] }
+jni = "0.21"

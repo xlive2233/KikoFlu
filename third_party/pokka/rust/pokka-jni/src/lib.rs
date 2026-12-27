@@ -1,0 +1,350 @@
+//! KikoFlu 端内本地配音 JNI 封装。
+//!
+//! 只调用 Apache-2.0 许可的 `pokka-core` 纯 CPU 运行时：
+//! - `nativeInit`：加载 Pokka Mini Q8 模型包与文本前端；
+//! - `nativeEncodeVoice`：把 24kHz 单声道参考人声编码为可复用的音色潜变量
+//!   （PKV1 字节格式，供 Dart 落盘缓存，同一音频复用）；
+//! - `nativeSpeak`：按中文文本流式合成 24kHz PCM，通过回调对象分块交给 Kotlin；
+//!   回调返回 false 时立即中止当前合成（暂停/拖动/取消）。
+//! - `nativeRelease`：释放全局引擎引用。
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
+use jni::sys::{jboolean, jbyteArray, jlong, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use pokka_core::mimi::MimiEncoder;
+use pokka_core::{GenParams, PokkaFrontend, PokkaModel};
+
+/// 全局引擎：模型、文本前端与懒加载的 Mimi 说话人编码器。
+struct Engine {
+    model: PokkaModel,
+    frontend: PokkaFrontend,
+    mimi: Mutex<Option<MimiEncoder>>,
+    bundle_dir: PathBuf,
+}
+
+static ENGINE: OnceLock<Mutex<Option<Arc<Engine>>>> = OnceLock::new();
+
+fn engine_slot() -> &'static Mutex<Option<Arc<Engine>>> {
+    ENGINE.get_or_init(|| Mutex::new(None))
+}
+
+fn throw_error(env: &mut JNIEnv, message: impl AsRef<str>) {
+    let _ = env.throw_new("java/lang/RuntimeException", message.as_ref());
+}
+
+/// 把 `frames × 32` 的潜变量序列化为 PKV1：`magic(4) + frames(u32 LE) + floats(u32 LE) + f32 LE`。
+fn serialize_voice(frames: usize, latents: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + latents.len() * 4);
+    out.extend_from_slice(b"PKV1");
+    out.extend_from_slice(&(frames as u32).to_le_bytes());
+    out.extend_from_slice(&(latents.len() as u32).to_le_bytes());
+    for value in latents {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn parse_voice(bytes: &[u8]) -> Result<(usize, Vec<f32>), String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"PKV1" {
+        return Err("音色缓存文件格式无效（缺少 PKV1 标识）".to_string());
+    }
+    let frames = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let floats = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    if frames == 0 || floats != frames * 32 || bytes.len() != 12 + floats * 4 {
+        return Err(format!(
+            "音色缓存文件长度异常：frames={frames}, floats={floats}, bytes={}",
+            bytes.len()
+        ));
+    }
+    let mut latents = Vec::with_capacity(floats);
+    for chunk in bytes[12..].chunks_exact(4) {
+        latents.push(f32::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    Ok((frames, latents))
+}
+
+fn current_engine() -> Result<Arc<Engine>, String> {
+    let slot = engine_slot()
+        .lock()
+        .map_err(|_| "本地引擎状态锁异常".to_string())?;
+    slot.clone().ok_or_else(|| "本地语音引擎尚未初始化".to_string())
+}
+
+/// 初始化本地引擎。
+#[no_mangle]
+pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeInit<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    bundle_dir: JString<'local>,
+) -> jboolean {
+    let dir: String = match env.get_string(&bundle_dir) {
+        Ok(value) => value.into(),
+        Err(error) => {
+            throw_error(&mut env, format!("读取模型目录失败：{error}"));
+            return JNI_FALSE;
+        }
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let model = PokkaModel::from_dir(&dir, true)
+            .map_err(|error| format!("加载 Pokka Mini 模型失败：{error}"))?;
+        let frontend = PokkaFrontend::from_bundle_dir(&dir)
+            .map_err(|error| format!("加载 Pokka 文本前端失败：{error}"))?;
+        let engine = Arc::new(Engine {
+            model,
+            frontend,
+            mimi: Mutex::new(None),
+            bundle_dir: PathBuf::from(&dir),
+        });
+        let mut slot = engine_slot()
+            .lock()
+            .map_err(|_| "本地引擎状态锁异常".to_string())?;
+        *slot = Some(engine);
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => JNI_TRUE,
+        Ok(Err(message)) => {
+            throw_error(&mut env, message);
+            JNI_FALSE
+        }
+        Err(_) => {
+            throw_error(&mut env, "本地语音引擎初始化发生内部错误");
+            JNI_FALSE
+        }
+    }
+}
+
+/// 把 24kHz 单声道参考人声编码为音色缓存字节（PKV1）。
+#[no_mangle]
+pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeEncodeVoice<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    samples: JFloatArray<'local>,
+) -> jbyteArray {
+    let len = match env.get_array_length(&samples) {
+        Ok(value) => value as usize,
+        Err(error) => {
+            throw_error(&mut env, format!("读取参考人声长度失败：{error}"));
+            return std::ptr::null_mut();
+        }
+    };
+    if len < 12_000 {
+        throw_error(
+            &mut env,
+            format!(
+                "参考人声太短（{:.2} 秒），至少需要 0.5 秒清晰人声",
+                len as f32 / 24_000.0
+            ),
+        );
+        return std::ptr::null_mut();
+    }
+    // Pokka 推荐约 5 秒参考音；这里允许最多 8 秒，超出部分截断，避免输入异常长音频。
+    let usable_len = len.min(24_000 * 8);
+    let mut audio = vec![0.0f32; usable_len];
+    if let Err(error) = env.get_float_array_region(&samples, 0, &mut audio) {
+        throw_error(&mut env, format!("读取参考人声采样失败：{error}"));
+        return std::ptr::null_mut();
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+        let engine = current_engine()?;
+        let mut guard = engine
+            .mimi
+            .lock()
+            .map_err(|_| "音色编码器锁异常".to_string())?;
+        if guard.is_none() {
+            let weights = engine.bundle_dir.join("model.safetensors");
+            let encoder = MimiEncoder::from_file(&weights)
+                .map_err(|error| format!("加载参考人声编码器失败：{error}"))?;
+            *guard = Some(encoder);
+        }
+        let mimi = guard.as_ref().unwrap();
+        let latents = mimi
+            .encode(&audio)
+            .map_err(|error| format!("参考人声编码失败：{error}"))?;
+        if latents.is_empty() || latents.len() % 32 != 0 {
+            return Err(format!("参考人声编码结果异常：latents={}", latents.len()));
+        }
+        let frames = latents.len() / 32;
+        Ok(serialize_voice(frames, &latents))
+    }));
+    match result {
+        Ok(Ok(bytes)) => match env.byte_array_from_slice(&bytes) {
+            Ok(array) => array.into_raw(),
+            Err(error) => {
+                throw_error(&mut env, format!("返回音色数据失败：{error}"));
+                std::ptr::null_mut()
+            }
+        },
+        Ok(Err(message)) => {
+            throw_error(&mut env, message);
+            std::ptr::null_mut()
+        }
+        Err(_) => {
+            throw_error(&mut env, "音色编码发生内部错误");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// 流式合成并逐块回调 Kotlin 对象的方法 `onNativeChunk(float[] samples): boolean`。
+/// 返回 false 表示取消，立即停止解码。返回值为总解码步数。
+#[no_mangle]
+pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    callback: JObject<'local>,
+    voice_bytes: JByteArray<'local>,
+    text: JString<'local>,
+    language: JString<'local>,
+) -> jlong {
+    let voice_data = match env.convert_byte_array(&voice_bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_error(&mut env, format!("读取音色缓存失败：{error}"));
+            return 0;
+        }
+    };
+    let text_value: String = match env.get_string(&text) {
+        Ok(value) => value.into(),
+        Err(error) => {
+            throw_error(&mut env, format!("读取合成文本失败：{error}"));
+            return 0;
+        }
+    };
+    let language_value: String = match env.get_string(&language) {
+        Ok(value) => value.into(),
+        Err(error) => {
+            throw_error(&mut env, format!("读取合成语言失败：{error}"));
+            return 0;
+        }
+    };
+    if text_value.trim().is_empty() {
+        throw_error(&mut env, "合成文本为空");
+        return 0;
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jlong, String> {
+        let engine = current_engine()?;
+        let (frames, latents) = parse_voice(&voice_data)?;
+        let chunks = engine
+            .frontend
+            .split_text_for_tts(&text_value, &language_value, None, 280);
+        let segments: Vec<String> = if chunks.is_empty() {
+            vec![text_value.clone()]
+        } else {
+            chunks.into_iter().map(|(text, _)| text).collect()
+        };
+        let params = GenParams::default();
+        let mut total_steps: usize = 0;
+        let mut cancelled = false;
+        let mut callback_error: Option<String> = None;
+
+        for segment in segments {
+            if cancelled {
+                break;
+            }
+            let tokens = engine.frontend.encode(&language_value, &segment, None);
+            if tokens.is_empty() {
+                continue;
+            }
+            let mut last_error: Option<String> = None;
+            let mut segment_cancelled = false;
+            let stats = engine.model.stream_until(
+                &tokens,
+                &latents,
+                frames,
+                &params,
+                None,
+                |pcm| {
+                    if pcm.is_empty() {
+                        return true;
+                    }
+                    match env.new_float_array(pcm.len() as i32) {
+                        Ok(array) => {
+                            if let Err(error) = env.set_float_array_region(&array, 0, pcm) {
+                                last_error = Some(format!("返回合成音频块失败：{error}"));
+                                return false;
+                            }
+                            let array_obj = JObject::from(array);
+                            match env.call_method(
+                                &callback,
+                                "onNativeChunk",
+                                "([F)Z",
+                                &[JValue::Object(&array_obj)],
+                            ) {
+                                Ok(value) => match value.z() {
+                                    Ok(true) => true,
+                                    Ok(false) => {
+                                        segment_cancelled = true;
+                                        false
+                                    }
+                                    Err(error) => {
+                                        last_error = Some(format!("读取回调取消标志失败：{error}"));
+                                        false
+                                    }
+                                },
+                                Err(error) => {
+                                    last_error = Some(format!("回调播放端失败：{error}"));
+                                    false
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            last_error = Some(format!("分配合成音频块失败：{error}"));
+                            false
+                        }
+                    }
+                },
+            );
+            total_steps += stats.steps;
+            if let Some(error) = last_error {
+                if env.exception_check().unwrap_or(false) {
+                    // 防止 JNI 异常残留导致后续调用失败；把原因交给 Kotlin 侧处理。
+                    let _ = env.exception_clear();
+                }
+                callback_error = Some(error);
+                break;
+            }
+            if segment_cancelled {
+                cancelled = true;
+            }
+            if !segment_cancelled && stats.samples == 0 {
+                callback_error = Some("模型没有生成有效音频".to_string());
+                break;
+            }
+        }
+        if let Some(error) = callback_error {
+            return Err(error);
+        }
+        // 取消时 Kotlin 侧已切换代际号，不会再播放旧音频；返回已跑步数即可。
+        Ok(total_steps as jlong)
+    }));
+
+    match result {
+        Ok(Ok(steps)) => steps,
+        Ok(Err(message)) => {
+            throw_error(&mut env, message);
+            0
+        }
+        Err(_) => {
+            throw_error(&mut env, "本地语音合成发生内部错误");
+            0
+        }
+    }
+}
+
+/// 释放本地引擎（退出或控制器销毁时调用）。
+#[no_mangle]
+pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeRelease<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    if let Ok(mut slot) = engine_slot().lock() {
+        *slot = None;
+    }
+}

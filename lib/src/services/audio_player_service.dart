@@ -12,6 +12,7 @@ import 'package:smtc_windows/smtc_windows.dart';
 import '../models/audio_track.dart';
 import '../models/playback_repeat_mode.dart';
 import '../models/audio_gain_settings.dart';
+import 'output_level.dart';
 import 'cache_service.dart';
 import 'floating_lyric_service.dart';
 import 'caching_stream_audio_source.dart';
@@ -133,6 +134,13 @@ class AudioPlayerService {
   // 配音压低（ducking）系数：1.0 表示不压低；配音句内由配音控制器叠加，
   // 句尾 / 暂停 / 切曲时通过 [restoreDuckVolume] 恢复为 1.0。
   double _duckVolume = 1.0;
+
+  // 输出音量应用的串行化与竞态保护：
+  // - [_outputGeneration] 代际号：每次状态变更自增，过期的异步应用结果直接丢弃；
+  // - [_outputChain] 串行队列：保证最后一次调用写入的音量一定最终生效，
+  //   避免多个未 await 的 setVolume 交叉时旧值覆盖新值。
+  int _outputGeneration = 0;
+  Future<void> _outputChain = Future.value();
 
   // Stream controllers
   final StreamController<List<AudioTrack>> _queueController =
@@ -1321,40 +1329,81 @@ class AudioPlayerService {
     unawaited(_applyOutputLevel());
   }
 
+  /// 计算当前状态应写入播放器的有效音量（纯计算，便于测试与审计）。
+  OutputPlatform get _outputPlatform {
+    if (Platform.isAndroid) return OutputPlatform.android;
+    if (Platform.isIOS || Platform.isMacOS) return OutputPlatform.apple;
+    return OutputPlatform.desktop;
+  }
+
+  /// 应用当前用户音量、增益与 duck 系数到播放器。
+  ///
+  /// 所有音量变更必须经由本方法：状态先同步写入字段，再进入串行队列；
+  /// 队列内捕获当前代际快照执行实际写入，过期（代际不匹配）的异步结果直接
+  /// 丢弃，保证最后一次调用设定的音量一定最终落到播放器上。
   Future<void> _applyOutputLevel() async {
+    // 代际号：本次调用的快照。排队期间若又有新的状态变更，代际号会被
+    // 继续抬高；过期任务在执行实际写入前直接放弃，避免旧值覆盖新值。
+    final generation = ++_outputGeneration;
+
+    // 串行队列：把本次应用接到上一次队列尾部，保证多个未 await 的
+    // setVolume / duck 调用按排队顺序依次生效，最后一次状态一定落到播放器。
+    final chain = _outputChain;
+    final completer = Completer<void>();
+    _outputChain = chain.whenComplete(completer.complete);
+
+    await chain;
+
+    // 捕获执行快照（字段此刻代表最后一次排队时的状态）。
     final gainDecibels = _audioPassthroughEnabled
         ? AudioGainSettings.defaultDecibels
         : _audioGainDecibels;
+    final platform = _outputPlatform;
+    final userVolume = _userVolume;
+    final duckVolume = _duckVolume;
 
-    if (Platform.isAndroid) {
+    if (generation != _outputGeneration) {
+      // 已有更新的状态排队生效，本次无需再写。
+      return;
+    }
+
+    if (platform == OutputPlatform.android) {
       final enhancer = _androidLoudnessEnhancer;
       if (enhancer != null) {
-        await enhancer.setTargetGain(math.max(gainDecibels, 0));
-        await enhancer.setEnabled(gainDecibels > 0);
+        try {
+          await enhancer.setTargetGain(androidEnhancerTargetGain(gainDecibels));
+          await enhancer.setEnabled(androidEnhancerEnabled(gainDecibels));
+        } catch (error, stackTrace) {
+          _log.captureOutput(
+            '[AudioPlayerService] LoudnessEnhancer update failed: $error',
+          );
+          _log.captureOutput(stackTrace.toString());
+        }
       }
-      final baseVolume = gainDecibels < 0
-          ? _userVolume * AudioGainSettings.linearMultiplier(gainDecibels)
-          : _userVolume;
-      final effectiveVolume = baseVolume * _duckVolume;
-      await _player.setVolume(effectiveVolume);
+    }
+
+    final effectiveVolume = computeEffectiveOutputVolume(
+      userVolume: userVolume,
+      duckFactor: duckVolume,
+      gainDecibels: gainDecibels,
+      passthrough: _audioPassthroughEnabled,
+      platform: platform,
+    );
+
+    if (generation != _outputGeneration) {
       return;
     }
 
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      final baseVolume =
-          _userVolume * AudioGainSettings.linearMultiplier(gainDecibels);
-      final effectiveVolume = baseVolume * _duckVolume;
+    try {
       await _player.setVolume(effectiveVolume);
-      return;
+    } catch (error, stackTrace) {
+      _log.captureOutput('[AudioPlayerService] setVolume failed: $error');
+      _log.captureOutput(stackTrace.toString());
     }
-
-    // AVPlayer cannot boost above its native 1.0 ceiling, but attenuation is
-    // reliable. Ignore positive values instead of pretending they work.
-    final baseVolume = _userVolume *
-        AudioGainSettings.linearMultiplier(math.min(gainDecibels, 0));
-    final effectiveVolume = baseVolume * _duckVolume;
-    await _player.setVolume(effectiveVolume);
   }
+
+  /// 等待当前排队的音量应用全部落盘（供探针 / 测试使用，不改变公共 API）。
+  Future<void> flushOutputLevel() => _applyOutputLevel();
 
   Future<void> setSpeed(double speed) async {
     await _player.setSpeed(speed.clamp(0.5, 2.0));

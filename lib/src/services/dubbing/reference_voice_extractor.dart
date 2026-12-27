@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
@@ -248,6 +249,119 @@ class ReferenceVoiceExtractor {
       durationMs: endMs - startMs,
       sampleHash: sampleHash,
     );
+  }
+
+  /// 抽取 24kHz 单声道 Float32 PCM（little-endian 字节格式），供 Pokka Mini
+  /// 自动克隆使用；不落盘，调用方直接拿到样本数组。
+  ///
+  /// - Android：走 MethodChannel `sliceAudioToPcm24k`（原生解码、静音裁剪）；
+  /// - Linux：走 ffmpeg CLI 回退（`-ac 1 -ar 24000 -f f32le -`）。
+  Future<Float32List> extractPcm24k({
+    required String localAudioPath,
+    required int startMs,
+    required int endMs,
+  }) async {
+    final path = localAudioPath.trim();
+    if (path.isEmpty) {
+      throw ReferenceExtractionUnsupportedException('当前曲目没有本地音频文件');
+    }
+    if (endMs <= startMs) {
+      throw ReferenceExtractionUnsupportedException('参考音切片区间无效');
+    }
+    final Uint8List bytes;
+    if (Platform.isAndroid) {
+      bytes = await _slicePcmViaChannel(path, startMs, endMs);
+    } else if (Platform.isLinux) {
+      bytes = await _slicePcmViaFfmpeg(path, startMs, endMs);
+    } else {
+      throw ReferenceExtractionUnsupportedException(
+        '当前平台不支持端内配音切片，请改用 Android 版',
+      );
+    }
+    if (bytes.isEmpty || bytes.length % 4 != 0) {
+      throw ReferenceExtractionUnsupportedException('参考音切片未产出有效 PCM 数据');
+    }
+    final data = ByteData.sublistView(bytes);
+    final samples = Float32List(bytes.length ~/ 4);
+    for (var i = 0; i < samples.length; i++) {
+      samples[i] = data.getFloat32(i * 4, Endian.little);
+    }
+    return samples;
+  }
+
+  Future<Uint8List> _slicePcmViaChannel(
+    String path,
+    int startMs,
+    int endMs,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'sliceAudioToPcm24k',
+        <String, Object?>{
+          'path': path,
+          'startMs': startMs,
+          'endMs': endMs,
+        },
+      );
+      if (raw is ByteData) {
+        return raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      }
+      if (raw is Uint8List) return raw;
+      if (raw is List<int>) return Uint8List.fromList(raw);
+      throw ReferenceExtractionUnsupportedException('原生切片未返回 PCM 数据');
+    } on MissingPluginException {
+      throw ReferenceExtractionUnsupportedException('当前平台不支持原生音频切片');
+    } on PlatformException catch (error) {
+      throw ReferenceExtractionUnsupportedException(
+        '参考音切片失败：${error.message ?? error.code}',
+      );
+    }
+  }
+
+  Future<Uint8List> _slicePcmViaFfmpeg(
+    String inputPath,
+    int startMs,
+    int endMs,
+  ) async {
+    final startSec = (startMs / 1000).toStringAsFixed(3);
+    final endSec = (endMs / 1000).toStringAsFixed(3);
+    final arguments = <String>[
+      '-y',
+      '-i', inputPath,
+      '-ss', startSec,
+      '-to', endSec,
+      '-ac', '1',
+      '-ar', '24000',
+      '-c:a', 'pcm_f32le',
+      '-f', 'f32le',
+      '-',
+    ];
+    final ProcessResult result;
+    try {
+      result = await _processRunner(
+        _ffmpegExecutable,
+        arguments,
+        stdoutEncoding: null,
+      );
+    } on ProcessException catch (error) {
+      throw ReferenceExtractionUnsupportedException(
+        '未找到 ffmpeg，无法在本机切片参考音（${error.message}）',
+      );
+    }
+    if (result.exitCode != 0) {
+      final stderr = result.stderr?.toString() ?? '';
+      throw ReferenceExtractionUnsupportedException(
+        'ffmpeg 切片失败（退出码 ${result.exitCode}）：$stderr',
+      );
+    }
+    final raw = result.stdout;
+    final bytes = raw is List<int>
+        ? Uint8List.fromList(raw)
+        : Uint8List.fromList(raw.toString().codeUnits);
+    if (bytes.length < 4) {
+      throw ReferenceExtractionUnsupportedException('ffmpeg 未产出有效 PCM 数据');
+    }
+    return bytes;
   }
 
   /// Android 原生通道切片。

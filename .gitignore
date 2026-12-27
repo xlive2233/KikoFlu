@@ -118,3 +118,4 @@ logs
 
 # FVM Version Cache
 .fvm/
+third_party/pokka/rust/target/

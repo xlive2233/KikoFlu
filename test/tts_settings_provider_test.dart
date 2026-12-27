@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kikoeru_flutter/src/models/local_tts_backend.dart';
 import 'package:kikoeru_flutter/src/models/tts_provider.dart';
 import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/voice_profile_store.dart';
@@ -35,6 +36,9 @@ void main() {
     expect(fish.model, 's3-pro-free');
     expect(fish.apiKey, '');
     expect(fish.proxyToken, '');
+    // 默认走端内本地 Pokka Mini 克隆配音。
+    expect(settings.useLocalEngine, isTrue);
+    expect(settings.localBackend, LocalTtsBackend.pokkaMini);
   });
 
   test('provider 增删与激活切换持久化到 prefs', () async {
@@ -99,6 +103,27 @@ void main() {
     expect(fresh.state.preferTranslatedText, isFalse);
     expect(fresh.state.prefetchAhead, 2);
     expect(fresh.state.defaultVoiceProfileId, 'profile-1');
+  });
+
+  test('本地克隆引擎开关与兜底后端持久化', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(ttsSettingsProvider.notifier);
+    await pumpLoad();
+    await notifier.setUseLocalEngine(false);
+    await notifier.setLocalBackend(LocalTtsBackend.zipVoice);
+
+    final prefs = await SharedPreferences.getInstance();
+    final decoded =
+        jsonDecode(prefs.getString(TtsSettingsNotifier.preferenceKey)!)
+            as Map<String, Object?>;
+    expect(decoded['useLocalEngine'], isFalse);
+    expect(decoded['localBackend'], 'zipVoice');
+
+    final fresh = TtsSettingsNotifier(prefs: prefs);
+    await pumpLoad();
+    expect(fresh.state.useLocalEngine, isFalse);
+    expect(fresh.state.localBackend, LocalTtsBackend.zipVoice);
   });
 
   test('依赖服务 Provider 可被读取', () async {

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/local_tts_backend.dart';
 import '../models/tts_provider.dart';
 import '../services/dubbing/dubbing_synthesizer.dart';
 import '../services/dubbing/tts_gateway.dart';
@@ -22,6 +23,12 @@ class TtsSettings {
   final int prefetchAhead;
   final bool cacheEnabled;
 
+  /// 是否使用端内本地克隆配音（默认开启；关闭后走旧 Fish 云端路径）。
+  final bool useLocalEngine;
+
+  /// 端内本地后端：默认 Pokka Mini，标准 ZipVoice 仅作兜底切换位。
+  final LocalTtsBackend localBackend;
+
   const TtsSettings({
     this.dubbingEnabled = false,
     this.activeProviderId = 'fish-default',
@@ -31,6 +38,8 @@ class TtsSettings {
     this.preferTranslatedText = true,
     this.prefetchAhead = 1,
     this.cacheEnabled = true,
+    this.useLocalEngine = true,
+    this.localBackend = LocalTtsBackend.pokkaMini,
   });
 
   /// 默认直连 Fish Audio 的 provider。
@@ -72,6 +81,8 @@ class TtsSettings {
     bool? preferTranslatedText,
     int? prefetchAhead,
     bool? cacheEnabled,
+    bool? useLocalEngine,
+    LocalTtsBackend? localBackend,
   }) {
     return TtsSettings(
       dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
@@ -84,6 +95,8 @@ class TtsSettings {
       preferTranslatedText: preferTranslatedText ?? this.preferTranslatedText,
       prefetchAhead: prefetchAhead ?? this.prefetchAhead,
       cacheEnabled: cacheEnabled ?? this.cacheEnabled,
+      useLocalEngine: useLocalEngine ?? this.useLocalEngine,
+      localBackend: localBackend ?? this.localBackend,
     );
   }
 
@@ -97,6 +110,8 @@ class TtsSettings {
       'preferTranslatedText': preferTranslatedText,
       'prefetchAhead': prefetchAhead,
       'cacheEnabled': cacheEnabled,
+      'useLocalEngine': useLocalEngine,
+      'localBackend': localBackend.storageKey,
     };
   }
 
@@ -120,6 +135,10 @@ class TtsSettings {
       preferTranslatedText: json['preferTranslatedText'] != false,
       prefetchAhead: (json['prefetchAhead'] as num?)?.toInt() ?? 1,
       cacheEnabled: json['cacheEnabled'] != false,
+      useLocalEngine: json['useLocalEngine'] != false,
+      localBackend: LocalTtsBackendInfo.fromStorage(
+        json['localBackend']?.toString(),
+      ),
     );
   }
 }
@@ -225,6 +244,12 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
 
   Future<void> setCacheEnabled(bool enabled) =>
       _persist(state.copyWith(cacheEnabled: enabled));
+
+  Future<void> setUseLocalEngine(bool enabled) =>
+      _persist(state.copyWith(useLocalEngine: enabled));
+
+  Future<void> setLocalBackend(LocalTtsBackend backend) =>
+      _persist(state.copyWith(localBackend: backend));
 }
 
 final ttsSettingsProvider =

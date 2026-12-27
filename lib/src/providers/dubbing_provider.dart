@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/audio_track.dart';
@@ -7,7 +8,12 @@ import '../models/tts_provider.dart';
 import '../services/dubbing/dubbing_controller.dart';
 import '../services/dubbing/dubbing_player.dart';
 import '../services/dubbing/dubbing_synthesizer.dart';
+import '../services/dubbing/local_pokka_engine.dart';
+import '../services/dubbing/local_tts_engine.dart';
+import '../services/dubbing/pokka_model_manager.dart';
+import '../utils/global_keys.dart';
 import 'audio_provider.dart';
+import 'auto_voice_provider.dart';
 import 'lyric_provider.dart';
 import 'tts_settings_provider.dart';
 
@@ -52,9 +58,27 @@ class _SynthesizerAdapter implements DubbingSynthesizerPort {
   }
 }
 
-/// 配音专用播放器（第二路 just_audio 实例）。
+/// 配音专用播放器（第二路 just_audio 实例，旧 Fish 兼容路径使用）。
 final dubbingPlayerProvider = Provider<DubbingPlayer>((ref) {
   return DubbingPlayer();
+});
+
+/// Pokka Mini 模型管理器（设置页与本地引擎共用）。
+final pokkaModelManagerProvider = Provider<PokkaModelManager>((ref) {
+  return PokkaModelManager();
+});
+
+/// 端内本地配音引擎（仅 Android 提供；其他平台自动回退旧路径）。
+final localTtsEngineProvider = Provider<LocalTtsEngine?>((ref) {
+  if (!Platform.isAndroid) return null;
+  final engine = PokkaMiniEngine(
+    modelManager: ref.watch(pokkaModelManagerProvider),
+    ensureLocalAudio: defaultEnsureLocalAudio,
+  );
+  ref.onDispose(() {
+    engine.dispose();
+  });
+  return engine;
 });
 
 /// 配音调度控制器。订阅主播放器进度 / 状态 / 切曲 / 字幕流后驱动逐句配音。
@@ -66,10 +90,30 @@ final dubbingControllerProvider =
   final service = ref.watch(audioPlayerServiceProvider);
   final settings = ref.read(ttsSettingsProvider);
   final synthesizer = ref.watch(dubbingSynthesizerProvider);
+  final localEngine = ref.watch(localTtsEngineProvider);
 
-  final controller = DubbingController(
+  late final DubbingController controller;
+  controller = DubbingController(
     player: ref.watch(dubbingPlayerProvider),
     synthesizer: _SynthesizerAdapter(synthesizer),
+    localEngine: localEngine,
+    onFatalError: (message) {
+      // 失败明确提示，并自动关闭配音开关（图标回到关闭，原声恢复）。
+      final messenger = rootScaffoldMessengerKey.currentState;
+      if (messenger != null) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('中文配音已停止：$message'),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+      }
+      try {
+        ref.read(ttsSettingsProvider.notifier).setDubbingEnabled(false);
+      } catch (_) {}
+    },
     duckOriginalVolume: service.setDuckVolume,
     restoreOriginalVolume: service.restoreDuckVolume,
     initialSettings: settings,
@@ -78,13 +122,23 @@ final dubbingControllerProvider =
   // 音色列表异步加载完成后回写默认 voiceId；后续克隆 / 设默认 / 删除都会刷新。
   controller.applyProfiles(ref.read(voiceProfilesProvider));
 
-  // 订阅只在后续变化触发；构造时主动喂一次当前歌词与偏好，避免新控制器空白。
+  // 主动喂一次当前曲目、歌词、进度、播放状态，避免新控制器空白。
   final lyricState = ref.read(lyricControllerProvider);
   controller.onLyricsChanged(
     lyricState.displayLyrics,
     lyricState.translatedLyrics,
     settings.preferTranslatedText,
   );
+  final initialTrack = ref.read(currentTrackProvider).asData?.value;
+  controller.onTrackChanged(
+    initialTrack?.hash ?? initialTrack?.id,
+    initialTrack,
+  );
+  final initialPosition = ref.read(positionProvider).asData?.value;
+  if (initialPosition != null) controller.onPosition(initialPosition);
+  controller.onPlaying(ref.read(isPlayingProvider));
+  // 恢复已保存的总开关状态（开启时本地模式会自动准备模型并克隆）。
+  controller.updateSettings(settings);
 
   ref.listen(ttsSettingsProvider, (_, next) {
     controller.updateSettings(next);
@@ -95,7 +149,9 @@ final dubbingControllerProvider =
   });
 
   ref.listen<AsyncValue<Duration>>(positionProvider, (_, next) {
-    next.whenData(controller.onPosition);
+    next.whenData((position) {
+      controller.onPosition(position);
+    });
   });
 
   ref.listen<bool>(isPlayingProvider, (_, next) {
@@ -104,7 +160,7 @@ final dubbingControllerProvider =
 
   ref.listen<AsyncValue<AudioTrack?>>(currentTrackProvider, (_, next) {
     next.whenData((track) {
-      controller.onTrackChanged(track?.hash ?? track?.id);
+      controller.onTrackChanged(track?.hash ?? track?.id, track);
     });
   });
 

@@ -1,17 +1,30 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/audio_track.dart';
 import '../../models/lyric/lyric_line.dart';
+import '../../models/local_tts_backend.dart';
 import '../../models/tts_provider.dart';
 import '../../providers/tts_settings_provider.dart';
 import 'dubbing_player.dart';
+import 'local_pokka_engine.dart';
+import 'local_tts_engine.dart';
 import 'reference_voice_extractor.dart';
 
 /// 配音调度状态。
-enum DubbingStatus { disabled, idle, synthesizing, playing, error }
+enum DubbingStatus {
+  disabled,
+  idle,
+  preparing,
+  cloning,
+  synthesizing,
+  playing,
+  paused,
+  error,
+}
 
 /// 配音不可用或合成失败的具体原因，便于播放页给出简短可读提示。
 enum DubbingBlockReason {
@@ -33,6 +46,8 @@ class DubbingState {
     this.errorMessage,
     this.segmentId,
     this.reason = DubbingBlockReason.none,
+    this.progress,
+    this.progressMessage,
   });
 
   const DubbingState.disabled()
@@ -43,6 +58,8 @@ class DubbingState {
           errorMessage: null,
           segmentId: null,
           reason: DubbingBlockReason.none,
+          progress: null,
+          progressMessage: null,
         );
 
   const DubbingState.idle({
@@ -51,7 +68,9 @@ class DubbingState {
     this.segmentId,
     this.errorMessage,
     this.reason = DubbingBlockReason.none,
-  })  : status = DubbingStatus.idle;
+    this.progress,
+    this.progressMessage,
+  }) : status = DubbingStatus.idle;
 
   final DubbingStatus status;
   final int? activeLineIndex;
@@ -60,6 +79,12 @@ class DubbingState {
   final String? segmentId;
   final DubbingBlockReason reason;
 
+  /// 本地模型下载/准备进度 0.0–1.0（不确定时为 null）。
+  final double? progress;
+
+  /// 本地准备/克隆过程的中文提示，供播放页横幅展示。
+  final String? progressMessage;
+
   DubbingState copyWith({
     DubbingStatus? status,
     int? activeLineIndex,
@@ -67,8 +92,11 @@ class DubbingState {
     String? errorMessage,
     String? segmentId,
     DubbingBlockReason? reason,
+    double? progress,
+    String? progressMessage,
     bool clearActiveLine = false,
     bool clearError = false,
+    bool clearProgress = false,
   }) {
     return DubbingState(
       status: status ?? this.status,
@@ -78,6 +106,10 @@ class DubbingState {
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       segmentId: segmentId ?? this.segmentId,
       reason: reason ?? this.reason,
+      progress: clearProgress ? null : (progress ?? this.progress),
+      progressMessage: clearProgress
+          ? null
+          : (progressMessage ?? this.progressMessage),
     );
   }
 }
@@ -103,14 +135,16 @@ abstract class DubbingSynthesizerPort {
 
 /// 逐句配音调度器（方案 §3）。
 ///
+/// 支持两条路径：
+/// - 端内本地路径（默认）：自动准备模型 → 按音频身份自动切片克隆音色 →
+///   按字幕逐句本地流式合成播放，原声在整个开启会话内保持压低；
+/// - 旧 Fish 云端路径（兼容）：无本地引擎或用户关闭本地配音时沿用。
+///
 /// 输入由 provider 层订阅主播放器流后转发：
 /// - [onPosition]：播放进度（驱动激活字幕行判定、seek 跳变检测）；
 /// - [onPlaying]：播放 / 暂停状态；
 /// - [onTrackChanged]：切曲清理；
 /// - [onLyricsChanged]：字幕列表（原文 / 译文）更新。
-///
-/// 副作用经端口与回调注入：配音片段走 [DubbingAudioPort]，原声压低走
-/// [duckOriginalVolume] / [restoreOriginalVolume] 回调，便于单元测试隔离。
 class DubbingController extends StateNotifier<DubbingState> {
   DubbingController({
     required DubbingAudioPort player,
@@ -118,13 +152,24 @@ class DubbingController extends StateNotifier<DubbingState> {
     this.duckOriginalVolume,
     this.restoreOriginalVolume,
     TtsSettings? initialSettings,
+    LocalTtsEngine? localEngine,
+    void Function(String message)? onFatalError,
   })  : _player = player,
         _synthesizer = synthesizer,
+        _localEngine = localEngine,
+        _onFatalError = onFatalError,
         _settings = initialSettings,
-        super(const DubbingState.disabled());
+        super(const DubbingState.disabled()) {
+    final engine = _localEngine;
+    if (engine != null) {
+      _localEventSub = engine.events.listen(_onLocalEvent);
+    }
+  }
 
   final DubbingAudioPort _player;
   final DubbingSynthesizerPort? _synthesizer;
+  final LocalTtsEngine? _localEngine;
+  final void Function(String message)? _onFatalError;
   final void Function(double duckVolume)? duckOriginalVolume;
   final VoidCallback? restoreOriginalVolume;
 
@@ -137,10 +182,30 @@ class DubbingController extends StateNotifier<DubbingState> {
   int? _activeIndex;
   int _generation = 0;
   Duration _lastPosition = Duration.zero;
+  bool _hasPosition = false;
+  bool _mainPlaying = true;
   String? _trackId;
+  AudioTrack? _currentTrack;
   bool _disposed = false;
 
-  bool get _isEnabled => _settings?.dubbingEnabled ?? false;
+  /// 整个配音会话是否处于开启状态（关闭/失败后为 false）。
+  bool _sessionEnabled = false;
+
+  // ---- 本地路径运行时 ----
+  StreamSubscription<LocalUtteranceEvent>? _localEventSub;
+  bool _localSessionActive = false;
+  LocalVoiceHandle? _localVoice;
+  String? _activeSegmentId;
+  int _localSessionToken = 0;
+  int? _provisioningToken;
+  LocalTtsBackend? _activeLocalBackend;
+  Timer? _seekTimer;
+  bool _seekPending = false;
+
+  bool get _isEnabled => _sessionEnabled;
+
+  bool get _useLocal =>
+      _localEngine != null && (_settings?.useLocalEngine ?? false);
 
   /// 当前状态（供 E2E / UI 读取，避免外部直接访问受保护 state）。
   DubbingStatus get status => state.status;
@@ -155,30 +220,96 @@ class DubbingController extends StateNotifier<DubbingState> {
   ///
   /// 不传 [remoteVoiceId] 时保留当前已解析的音色，避免设置刷新把音色清空。
   void updateSettings(TtsSettings settings, {String? remoteVoiceId}) {
-    final wasEnabled = _settings?.dubbingEnabled ?? false;
+    if (_disposed) return;
+    final wasEnabled = _sessionEnabled;
+    final prevUseLocal = _useLocal;
+    final prevBackend = _activeLocalBackend;
     _settings = settings;
     if (remoteVoiceId != null) {
       _remoteVoiceId = _normalizeVoiceId(remoteVoiceId);
     }
     if (!settings.dubbingEnabled) {
-      _stopFragmentAndRestore();
+      _sessionEnabled = false;
+      _shutdownSession(restoreOriginal: true);
       state = const DubbingState.disabled();
       return;
     }
+    final useLocal = _useLocal;
     if (!wasEnabled) {
-      // 刚开启：重置激活行，等待下一次进度回调进入当前句。
+      _sessionEnabled = true;
+      _hasPosition = false;
       _activeIndex = null;
+      _seekPending = false;
+      _cancelSeekTimer();
+      if (useLocal) {
+        _startLocalSession();
+      } else {
+        _localSessionToken++;
+        _localSessionActive = false;
+        _provisioningToken = null;
+        _stopLocalOutput();
+        _stopLegacyOutput();
+        _localVoice = null;
+            _activeIndex = null;
+        state = const DubbingState.idle();
+        _validateAvailability();
+      }
+      return;
     }
-    // 正在合成 / 播放片段时，无关设置变更（如拖 duck 滑块）不要闪回 idle。
+
+    // 已开启状态下的设置刷新。
+    if (prevUseLocal != useLocal) {
+      if (useLocal) {
+        _stopLegacyOutput();
+        _startLocalSession();
+      } else {
+        _localSessionToken++;
+        _localSessionActive = false;
+        _provisioningToken = null;
+        _stopLocalOutput();
+        _localVoice = null;
+            _activeIndex = null;
+        state = const DubbingState.idle();
+        _validateAvailability();
+      }
+      return;
+    }
+
+    if (useLocal) {
+      // 本地会话中：仅更新原声压低音量/预取设置；后端切换才重新准备。
+      if (settings.localBackend != prevBackend) {
+        _restartLocalSession();
+        return;
+      }
+      _duck();
+      return;
+    }
+
+    // 旧 Fish 路径：正在合成/播放时无关设置变更不要闪回 idle。
     final preserveActive = state.status == DubbingStatus.playing ||
         state.status == DubbingStatus.synthesizing;
     if (!preserveActive) {
       state = const DubbingState.idle();
     }
+    _duck();
     _validateAvailability();
   }
 
-  /// 音色列表刷新后，解析默认音色对应的远端 voiceId。
+  void _restartLocalSession() {
+    if (!_sessionEnabled || !_useLocal) return;
+    _stopLocalOutput();
+    _localSessionToken++;
+    _localSessionActive = false;
+    _provisioningToken = null;
+    _localVoice = null;
+    _activeIndex = null;
+    _activeSegmentId = null;
+    _seekPending = false;
+    _cancelSeekTimer();
+    _startLocalSession();
+  }
+
+  /// 音色列表刷新后，解析默认音色对应的远端 voiceId（旧 Fish 路径用）。
   ///
   /// 优先级：可用默认音色 → 设置记录的默认 ID → 第一个可用音色；
   /// `remoteVoiceId` 为空的 profile 不能参与选择。
@@ -210,6 +341,10 @@ class DubbingController extends StateNotifier<DubbingState> {
       }
     }
     _remoteVoiceId = _normalizeVoiceId(profile?.remoteVoiceId);
+    if (_useLocal && _sessionEnabled) {
+      // 本地模式不依赖 Fish 音色配置，保留当前状态。
+      return;
+    }
     if (state.status == DubbingStatus.idle) {
       _validateAvailability();
     }
@@ -227,57 +362,163 @@ class DubbingController extends StateNotifier<DubbingState> {
     _displayLyrics = displayLyrics;
     _translatedLyrics = translatedLyrics;
     _preferTranslated = preferTranslated;
+
+    if (_sessionEnabled && _useLocal && _localSessionActive) {
+      if (_localVoice == null) {
+        // 本地会话等待字幕：到达后继续自动切片克隆。
+        unawaited(_provisionLocalVoice(_localSessionToken));
+        return;
+      }
+      // 音色已就绪：字幕刷新后按当前播放位置重新对齐当前句。
+      _stopLocalOutput();
+      _activeIndex = null;
+      _cancelSeekTimer();
+      _seekPending = false;
+      if (!_mainPlaying) {
+        state = const DubbingState(status: DubbingStatus.paused);
+        return;
+      }
+      state = const DubbingState(status: DubbingStatus.idle);
+      _syncLocalLine(_lastPosition, force: true);
+      return;
+    }
+
     _activeIndex = null;
+    if (!_sessionEnabled) return;
     _validateAvailability();
   }
 
   /// 播放进度回调。检测 seek 跳变后重新计算激活字幕行。
   void onPosition(Duration position) {
-    if (_disposed || !_isEnabled) return;
+    if (_disposed) return;
+    if (!_isEnabled) {
+      // 未开启时也记录最新播放位置，开启瞬间可直接对齐当前字幕句。
+      _lastPosition = position;
+      _hasPosition = false;
+      return;
+    }
 
     final delta = position - _lastPosition;
-    final jumped = delta < Duration.zero ||
-        delta.abs() > const Duration(milliseconds: 1500);
+    final jumped = _hasPosition &&
+        (delta < Duration.zero ||
+            delta.abs() > const Duration(milliseconds: 1500));
     _lastPosition = position;
+    _hasPosition = true;
+
+    if (_useLocal && _localSessionActive) {
+      if (jumped) {
+        _handleLocalSeek();
+        return;
+      }
+      if (_seekPending) {
+        _cancelSeekTimer();
+        _seekPending = false;
+        _syncLocalLine(position, force: true);
+        return;
+      }
+      _syncLocalLine(position);
+      return;
+    }
 
     if (jumped) {
-      _resetActiveLine();
+      _resetLegacyActiveLine();
     }
 
     final index = _findActiveIndex(position);
     if (index == null) {
-      if (_activeIndex != null) _leaveLine();
+      if (_activeIndex != null) _leaveLegacyLine();
       return;
     }
     if (index != _activeIndex) {
-      _enterLine(index);
+      _enterLegacyLine(index);
     }
   }
 
-  /// 播放 / 暂停回调。暂停时停片段并恢复原声；继续时等待进度回调重播。
+  /// 播放 / 暂停回调。
+  ///
+  /// 本地路径：暂停立即停止 TTS 并取消未完成合成，原声压低会话保持；
+  /// 恢复后从当前字幕句完整重读。
   void onPlaying(bool playing) {
+    final previous = _mainPlaying;
+    _mainPlaying = playing;
+    if (_disposed || !_isEnabled) return;
+    if (previous == playing) return;
+
+    if (_useLocal) {
+      if (playing) {
+        _localResume();
+      } else {
+        _localPause();
+      }
+      return;
+    }
+
     if (!playing) {
-      _stopFragmentAndRestore();
+      _stopLegacyOutput();
       if (_activeIndex != null) {
-        state = DubbingState.idle(
+        state = DubbingState(
+          status: DubbingStatus.paused,
           activeLineIndex: _activeIndex,
           activeText: state.activeText,
           segmentId: state.segmentId,
+          progress: null,
+          progressMessage: null,
         );
+      } else {
+        state = const DubbingState(status: DubbingStatus.paused);
       }
     } else {
       _activeIndex = null;
+      if (state.status == DubbingStatus.paused ||
+          state.status == DubbingStatus.idle) {
+        state = const DubbingState.idle();
+      }
     }
   }
 
-  /// 切曲：停止片段、恢复原声、清空字幕与代际号，避免旧句串到新曲目。
-  void onTrackChanged([Object? trackId]) {
+  /// 切曲：停止旧片段并清空字幕状态；配音仍开启时保留压低会话，
+  /// 本地模式会自动针对新音频重新克隆并继续，旧 Fish 模式等待新字幕/进度。
+  void onTrackChanged([Object? trackId, AudioTrack? track]) {
+    if (_disposed) return;
     _trackId = trackId?.toString();
+    _currentTrack = track;
+    _hasPosition = false;
+    _lastPosition = Duration.zero;
+    _cancelSeekTimer();
+    _seekPending = false;
     _generation++;
-    _stopFragmentAndRestore();
+    _localSessionToken++;
+    _provisioningToken = null;
     _activeIndex = null;
+    _activeSegmentId = null;
+    _localVoice = null;
     _displayLyrics = const [];
     _translatedLyrics = null;
+
+    if (!_sessionEnabled) {
+      _stopLocalOutput();
+      _stopLegacyOutput();
+      state = const DubbingState.disabled();
+      return;
+    }
+
+    if (_useLocal) {
+      // 切歌继续配音：保持原声静音到新音频音色就绪，重新自动克隆。
+      _stopLocalOutput();
+      _localSessionActive = true;
+      _duck();
+      final token = ++_localSessionToken;
+      _activeLocalBackend = _settings?.localBackend;
+      state = const DubbingState(
+        status: DubbingStatus.preparing,
+        progressMessage: '已切换音频，正在准备新音频的本地音色…',
+      );
+      unawaited(_prepareLocalSession(token));
+      return;
+    }
+
+    // 旧 Fish 路径切曲：停止旧片段但保持压低会话，等待新字幕/进度。
+    _stopLegacyOutput();
     state = const DubbingState.idle();
   }
 
@@ -286,12 +527,432 @@ class DubbingController extends StateNotifier<DubbingState> {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _cancelSeekTimer();
+    _localSessionToken++;
+    await _localEventSub?.cancel();
+    _localEventSub = null;
+    _stopLocalOutput();
     await _player.stop();
     restoreOriginalVolume?.call();
     super.dispose();
   }
 
-  // ---- 内部调度 ----
+  // ---- 本地路径实现 ----
+
+  bool _isLocalTokenValid(int token) =>
+      !_disposed &&
+      _sessionEnabled &&
+      _localSessionActive &&
+      token == _localSessionToken &&
+      _useLocal &&
+      _settings?.localBackend == LocalTtsBackend.pokkaMini;
+
+  void _startLocalSession() {
+    _localSessionActive = true;
+    _localVoice = null;
+    _provisioningToken = null;
+    _activeIndex = null;
+    _activeSegmentId = null;
+    _seekPending = false;
+    _cancelSeekTimer();
+    _stopLocalOutput();
+    _duck();
+    final token = ++_localSessionToken;
+    _activeLocalBackend = _settings?.localBackend;
+    state = const DubbingState(
+      status: DubbingStatus.preparing,
+      progressMessage: '正在准备本地语音模型…',
+    );
+    unawaited(_prepareLocalSession(token));
+  }
+
+  Future<void> _prepareLocalSession(int token) async {
+    final engine = _localEngine;
+    final settings = _settings;
+    if (engine == null || settings == null) return;
+    // 兜底后端当前未内置，直接明确提示并自动关闭；需在 token 校验前判断，
+    // 因为 token 校验本身会要求当前后端是 Pokka Mini。
+    if (settings.localBackend != LocalTtsBackend.pokkaMini) {
+      _failLocal('标准 ZipVoice 兜底后端暂未启用，请改用 Pokka Mini');
+      return;
+    }
+    if (!_isLocalTokenValid(token)) return;
+    try {
+      await engine.ensureReady(
+        onProgress: (progress, message) {
+          if (!_isLocalTokenValid(token)) return;
+          state = DubbingState(
+            status: DubbingStatus.preparing,
+            progress: progress,
+            progressMessage: message,
+          );
+        },
+      );
+    } catch (error) {
+      if (!_isLocalTokenValid(token)) return;
+      _failLocal(_friendlyError(error, '本地语音模型准备失败'));
+      return;
+    }
+    if (!_isLocalTokenValid(token)) return;
+    await _provisionLocalVoice(token);
+  }
+
+  Future<void> _provisionLocalVoice(int token) async {
+    if (!_isLocalTokenValid(token)) return;
+    if (_localVoice != null || _provisioningToken != null) return;
+    final track = _currentTrack;
+    if (track == null) {
+      state = const DubbingState(
+        status: DubbingStatus.preparing,
+        progressMessage: '正在等待当前音频信息…',
+      );
+      return;
+    }
+    if (_displayLyrics.isEmpty) {
+      state = const DubbingState(
+        status: DubbingStatus.preparing,
+        progressMessage: '正在等待字幕加载后自动克隆音色…',
+      );
+      return;
+    }
+    final engine = _localEngine!;
+    _provisioningToken = token;
+    state = const DubbingState(
+      status: DubbingStatus.preparing,
+      progressMessage: '正在自动准备本地音色…',
+    );
+    LocalVoiceHandle handle;
+    try {
+      handle = await engine.provisionVoice(
+        track: track,
+        lyrics: _displayLyrics,
+        onProgress: (progress, message) {
+          if (!_isLocalTokenValid(token) || _provisioningToken != token) {
+            return;
+          }
+          final nextStatus = message.contains('克隆')
+              ? DubbingStatus.cloning
+              : DubbingStatus.preparing;
+          state = DubbingState(
+            status: nextStatus,
+            progress: progress,
+            progressMessage: message,
+          );
+        },
+      );
+    } catch (error) {
+      if (_provisioningToken == token) _provisioningToken = null;
+      if (!_isLocalTokenValid(token)) return;
+      _failLocal(_friendlyError(error, '自动克隆本地音色失败'));
+      return;
+    }
+    if (_provisioningToken == token) _provisioningToken = null;
+    if (!_isLocalTokenValid(token)) return;
+    _localVoice = handle;
+    final readyMessage = handle.reused ? '已复用该音频的本地音色' : '本地音色已就绪';
+    if (!_mainPlaying) {
+      state = DubbingState(
+        status: DubbingStatus.paused,
+        progressMessage: readyMessage,
+      );
+      return;
+    }
+    state = DubbingState(
+      status: DubbingStatus.idle,
+      progressMessage: readyMessage,
+    );
+    _syncLocalLine(_lastPosition, force: true);
+  }
+
+  void _syncLocalLine(Duration position, {bool force = false}) {
+    if (!_sessionEnabled || !_useLocal || !_localSessionActive) return;
+    final voice = _localVoice;
+    if (voice == null) return;
+    if (!_mainPlaying) {
+      if (state.status != DubbingStatus.paused &&
+          state.status != DubbingStatus.preparing &&
+          state.status != DubbingStatus.cloning) {
+        state = DubbingState(
+          status: DubbingStatus.paused,
+          activeLineIndex: _activeIndex,
+          activeText: state.activeText,
+          segmentId: state.segmentId,
+        );
+      }
+      return;
+    }
+
+    final index = _findActiveIndex(position);
+    if (index == null) {
+      if (_activeIndex != null || _activeSegmentId != null) {
+        _stopLocalOutput();
+        _activeIndex = null;
+        state = const DubbingState(status: DubbingStatus.idle);
+      } else if (state.status != DubbingStatus.idle &&
+          state.status != DubbingStatus.paused) {
+        state = const DubbingState(status: DubbingStatus.idle);
+      }
+      return;
+    }
+
+    if (!force && index == _activeIndex) return;
+    _enterLocalLine(index);
+  }
+
+  void _enterLocalLine(int index) {
+    final voice = _localVoice;
+    if (voice == null) return;
+    final text = _resolveText(index);
+    final generation = ++_generation;
+    _activeIndex = index;
+    final segmentId = 'local-${_trackId ?? 'track'}-$index-$generation';
+    if (text == null) {
+      _stopLocalOutput();
+      _activeIndex = null;
+      state = DubbingState(
+        status: DubbingStatus.idle,
+        segmentId: segmentId,
+        reason: DubbingBlockReason.missingLyrics,
+        errorMessage: '当前字幕没有可用文本',
+      );
+      return;
+    }
+
+    final prefetchTexts = _buildPrefetchTexts(index);
+    _activeSegmentId = segmentId;
+    state = DubbingState(
+      status: DubbingStatus.synthesizing,
+      activeLineIndex: index,
+      activeText: text,
+      segmentId: segmentId,
+    );
+    unawaited(
+      _speakLocal(
+        engine: _localEngine!,
+        generation: generation,
+        segmentId: segmentId,
+        text: text,
+        voice: voice,
+        prefetchTexts: prefetchTexts,
+      ),
+    );
+  }
+
+  Future<void> _speakLocal({
+    required LocalTtsEngine engine,
+    required int generation,
+    required String segmentId,
+    required String text,
+    required LocalVoiceHandle voice,
+    required List<String> prefetchTexts,
+  }) async {
+    try {
+      await engine.speak(
+        text: text,
+        voice: voice,
+        utteranceId: segmentId,
+        language: 'zh',
+        prefetchTexts: prefetchTexts,
+      );
+    } catch (error) {
+      if (_disposed ||
+          generation != _generation ||
+          _activeSegmentId != segmentId ||
+          !_isEnabled) {
+        return;
+      }
+      _failLocal(_friendlyError(error, '本地合成启动失败'));
+    }
+  }
+
+  List<String> _buildPrefetchTexts(int currentIndex) {
+    final raw = _settings?.prefetchAhead ?? 2;
+    if (raw <= 0) return const <String>[];
+    final count = raw < 2 ? 2 : raw;
+    final texts = <String>[];
+    for (var j = currentIndex + 1;
+        j < _displayLyrics.length && texts.length < count && texts.length < 4;
+        j++) {
+      final next = _resolveText(j);
+      if (next != null && next.isNotEmpty) texts.add(next);
+    }
+    return texts;
+  }
+
+  void _onLocalEvent(LocalUtteranceEvent event) {
+    if (_disposed || !_useLocal || !_localSessionActive || !_isEnabled) return;
+    if (_localVoice == null) return;
+    if (event is LocalUtteranceStarted) {
+      if (event.utteranceId == _activeSegmentId &&
+          state.status == DubbingStatus.synthesizing) {
+        state = DubbingState(
+          status: DubbingStatus.playing,
+          activeLineIndex: _activeIndex,
+          activeText: state.activeText,
+          segmentId: event.utteranceId,
+          progress: null,
+          progressMessage: null,
+        );
+      }
+      return;
+    }
+    if (event is LocalUtteranceDone) {
+      if (event.utteranceId == _activeSegmentId) {
+        _activeSegmentId = null;
+        if (_isEnabled) {
+          state = DubbingState(
+            status: DubbingStatus.idle,
+            activeLineIndex: _activeIndex,
+            activeText: state.activeText,
+            segmentId: event.utteranceId,
+          );
+        }
+      }
+      return;
+    }
+    if (event is LocalUtteranceError) {
+      if (event.utteranceId == _activeSegmentId) {
+        _failLocal('本地配音失败：${event.message}');
+      }
+    }
+  }
+
+  void _handleLocalSeek() {
+    _cancelSeekTimer();
+    _stopLocalOutput();
+    _activeIndex = null;
+    if (_localVoice == null) {
+      // 仍在准备模型/克隆音色：保持准备状态，就绪后按最新位置对齐。
+      _seekPending = false;
+      return;
+    }
+    if (!_mainPlaying) {
+      _seekPending = false;
+      state = const DubbingState(status: DubbingStatus.paused);
+      return;
+    }
+    _seekPending = true;
+    state = const DubbingState(status: DubbingStatus.idle);
+    _seekTimer = Timer(const Duration(milliseconds: 250), () {
+      _seekTimer = null;
+      if (_disposed ||
+          !_isEnabled ||
+          !_useLocal ||
+          !_localSessionActive ||
+          !_seekPending) {
+        return;
+      }
+      _seekPending = false;
+      _syncLocalLine(_lastPosition, force: true);
+    });
+  }
+
+  void _localPause() {
+    if (!_localSessionActive || !_isEnabled) return;
+    _cancelSeekTimer();
+    _seekPending = false;
+    final hadActive = _activeSegmentId != null || _activeIndex != null;
+    _stopLocalOutput();
+    if (_localVoice == null) {
+      // 正在准备/克隆：暂停只停进度输出，模型准备完成后保持暂停状态。
+      return;
+    }
+    if (hadActive) {
+      state = DubbingState(
+        status: DubbingStatus.paused,
+        activeLineIndex: _activeIndex,
+        activeText: state.activeText,
+        segmentId: state.segmentId,
+      );
+    } else {
+      state = DubbingState(
+        status: DubbingStatus.paused,
+        activeLineIndex: _activeIndex,
+        activeText: state.activeText,
+      );
+    }
+  }
+
+  void _localResume() {
+    if (!_localSessionActive || !_isEnabled) return;
+    _cancelSeekTimer();
+    _seekPending = false;
+    if (_localVoice == null) return;
+    _syncLocalLine(_lastPosition, force: true);
+  }
+
+  void _stopLocalOutput() {
+    _generation++;
+    _activeSegmentId = null;
+    final engine = _localEngine;
+    if (engine != null) {
+      unawaited(engine.stop());
+    }
+  }
+
+  void _failLocal(String message) {
+    if (_disposed) return;
+    _localSessionToken++;
+    _localSessionActive = false;
+    _sessionEnabled = false;
+    _provisioningToken = null;
+    _cancelSeekTimer();
+    _seekPending = false;
+    _stopLocalOutput();
+    _stopLegacyOutput();
+    _activeIndex = null;
+    _activeSegmentId = null;
+    _localVoice = null;
+    restoreOriginalVolume?.call();
+    state = DubbingState(
+      status: DubbingStatus.error,
+      activeLineIndex: null,
+      activeText: null,
+      segmentId: state.segmentId,
+      errorMessage: message,
+      reason: DubbingBlockReason.synthesisFailed,
+    );
+    final callback = _onFatalError;
+    if (callback != null) {
+      try {
+        callback(message);
+      } catch (_) {}
+    }
+  }
+
+  void _cancelSeekTimer() {
+    _seekTimer?.cancel();
+    _seekTimer = null;
+  }
+
+  void _shutdownSession({required bool restoreOriginal}) {
+    _localSessionToken++;
+    _localSessionActive = false;
+    _provisioningToken = null;
+    _cancelSeekTimer();
+    _seekPending = false;
+    _stopLocalOutput();
+    _stopLegacyOutput();
+    _localVoice = null;
+    _activeIndex = null;
+    _activeSegmentId = null;
+    _hasPosition = false;
+    if (restoreOriginal) restoreOriginalVolume?.call();
+  }
+
+  String _friendlyError(Object? error, String fallback) {
+    if (error == null) return fallback;
+    if (error is LocalTtsException) return error.message;
+    if (error is PlatformException) {
+      final msg = error.message ?? error.code;
+      return msg.isEmpty ? fallback : '$fallback：$msg';
+    }
+    final text = error.toString();
+    final clean = text.startsWith('Exception: ') ? text.substring(11) : text;
+    return clean.isEmpty ? fallback : '$fallback：$clean';
+  }
+
+  // ---- 旧 Fish 路径（保持兼容） ----
 
   int? _findActiveIndex(Duration position) {
     for (var i = 0; i < _displayLyrics.length; i++) {
@@ -331,15 +992,17 @@ class DubbingController extends StateNotifier<DubbingState> {
 
   String? get _activeRemoteVoiceId => _normalizeVoiceId(_remoteVoiceId);
 
-  void _enterLine(int index) {
+  void _enterLegacyLine(int index) {
     final generation = ++_generation;
     _activeIndex = index;
     final text = _resolveText(index);
     final segmentId = '${_trackId ?? 'track'}-$index';
 
     if (text == null) {
-      _stopFragmentAndRestore();
-      state = DubbingState.idle(
+      _stopLegacyOutput();
+      _activeIndex = null;
+      state = DubbingState(
+        status: DubbingStatus.idle,
         segmentId: segmentId,
         reason: DubbingBlockReason.missingLyrics,
         errorMessage: '当前字幕没有可用文本',
@@ -350,8 +1013,10 @@ class DubbingController extends StateNotifier<DubbingState> {
     final config = _activeConfig;
     final voiceId = _activeRemoteVoiceId;
     if (config == null) {
-      _stopFragmentAndRestore();
-      state = DubbingState.idle(
+      _stopLegacyOutput();
+      _restoreDuck();
+      state = DubbingState(
+        status: DubbingStatus.idle,
         activeLineIndex: index,
         activeText: text,
         segmentId: segmentId,
@@ -361,8 +1026,10 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     if (!_hasCredentials(config)) {
-      _stopFragmentAndRestore();
-      state = DubbingState.idle(
+      _stopLegacyOutput();
+      _restoreDuck();
+      state = DubbingState(
+        status: DubbingStatus.idle,
         activeLineIndex: index,
         activeText: text,
         segmentId: segmentId,
@@ -372,8 +1039,10 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     if (voiceId == null) {
-      _stopFragmentAndRestore();
-      state = DubbingState.idle(
+      _stopLegacyOutput();
+      _restoreDuck();
+      state = DubbingState(
+        status: DubbingStatus.idle,
         activeLineIndex: index,
         activeText: text,
         segmentId: segmentId,
@@ -390,8 +1059,8 @@ class DubbingController extends StateNotifier<DubbingState> {
       segmentId: segmentId,
     );
     _duck();
-    unawaited(_startLine(generation, index, text, config, voiceId));
-    _prefetchNext(generation, index, config, voiceId);
+    unawaited(_startLegacyLine(generation, index, text, config, voiceId));
+    _prefetchLegacyNext(generation, index, config, voiceId);
   }
 
   bool _hasCredentials(TtsProviderConfig config) {
@@ -407,6 +1076,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     if (_displayLyrics.isEmpty ||
         firstIndex == null ||
         _resolveText(firstIndex) == null) {
+      _restoreDuck();
       state = const DubbingState.idle(
         reason: DubbingBlockReason.missingLyrics,
         errorMessage: '当前字幕没有可用文本',
@@ -415,6 +1085,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
     final config = _activeConfig;
     if (config == null) {
+      _restoreDuck();
       state = const DubbingState.idle(
         reason: DubbingBlockReason.missingProvider,
         errorMessage: '尚未选择配音服务',
@@ -422,6 +1093,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     if (!_hasCredentials(config)) {
+      _restoreDuck();
       state = const DubbingState.idle(
         reason: DubbingBlockReason.missingApiKey,
         errorMessage: '配音未配置 Fish Audio API Key',
@@ -429,6 +1101,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       return;
     }
     if (_activeRemoteVoiceId == null) {
+      _restoreDuck();
       state = const DubbingState.idle(
         reason: DubbingBlockReason.missingVoice,
         errorMessage: '还没有默认音色，请先克隆并保存音色',
@@ -464,7 +1137,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     return '配音合成失败，请稍后重试';
   }
 
-  Future<void> _startLine(
+  Future<void> _startLegacyLine(
     int generation,
     int index,
     String text,
@@ -486,6 +1159,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     if (cached != null) {
       try {
         await _playFragment(cached);
+        if (generation != _generation || _disposed) return;
         state = DubbingState(
           status: DubbingStatus.playing,
           activeLineIndex: index,
@@ -507,6 +1181,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       );
       if (generation != _generation || _disposed) return;
       await _playFragment(file);
+      if (generation != _generation || _disposed) return;
       state = DubbingState(
         status: DubbingStatus.playing,
         activeLineIndex: index,
@@ -516,7 +1191,8 @@ class DubbingController extends StateNotifier<DubbingState> {
     } catch (error) {
       if (generation != _generation || _disposed) return;
       // 合成失败：恢复原声，状态标记 error，但不中断原声播放。
-      _stopFragmentAndRestore();
+      _stopLegacyOutput();
+      _restoreDuck();
       state = DubbingState(
         status: DubbingStatus.error,
         activeLineIndex: index,
@@ -534,7 +1210,8 @@ class DubbingController extends StateNotifier<DubbingState> {
     String text,
     Object error,
   ) {
-    _stopFragmentAndRestore();
+    _stopLegacyOutput();
+    _restoreDuck();
     state = DubbingState(
       status: DubbingStatus.error,
       activeLineIndex: index,
@@ -545,7 +1222,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     );
   }
 
-  Future<void> _prefetchNext(
+  Future<void> _prefetchLegacyNext(
     int generation,
     int currentIndex,
     TtsProviderConfig config,
@@ -572,26 +1249,29 @@ class DubbingController extends StateNotifier<DubbingState> {
     await _player.playFile(file, volume: 1.0);
   }
 
-  void _leaveLine() {
-    _stopFragmentAndRestore();
+  void _leaveLegacyLine() {
+    _stopLegacyOutput();
     _activeIndex = null;
     state = const DubbingState.idle();
   }
 
-  void _resetActiveLine() {
+  void _resetLegacyActiveLine() {
     _generation++;
-    _stopFragmentAndRestore();
+    _stopLegacyOutput();
     _activeIndex = null;
     state = const DubbingState.idle();
   }
 
-  void _stopFragmentAndRestore() {
+  void _stopLegacyOutput() {
     unawaited(_player.stop());
-    restoreOriginalVolume?.call();
   }
 
   void _duck() {
     final volume = _settings?.duckVolume ?? 0.25;
     duckOriginalVolume?.call(volume);
+  }
+
+  void _restoreDuck() {
+    restoreOriginalVolume?.call();
   }
 }

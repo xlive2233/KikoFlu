@@ -472,6 +472,7 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
               child: Text(S.of(context).errorWithMessage(error.toString()))),
         ),
         if (_showLyricHint) _buildLyricHintBanner(),
+        _buildDubbingProgressBanner(),
         if (isTrackLoading) _buildTrackLoadingOverlay(context),
       ],
     );
@@ -970,31 +971,94 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
       builder: (context, ref, child) {
         final settings = ref.watch(ttsSettingsProvider);
         final dubbingState = ref.watch(dubbingStateProvider);
+        final colorScheme = Theme.of(context).colorScheme;
+        final progress = dubbingState.progress;
+        final message = dubbingState.progressMessage;
 
-        final String tooltip;
+        IconData icon;
+        Color? color;
+        String label;
+        var busy = false;
         if (!settings.dubbingEnabled) {
-          tooltip = dubbingState.reason == DubbingBlockReason.none
-              ? '配音：关'
-              : '配音：${dubbingState.errorMessage ?? '暂不可用'}';
+          icon = Icons.record_voice_over_outlined;
+          color = Theme.of(context).disabledColor;
+          label = '配音：关';
         } else {
           switch (dubbingState.status) {
+            case DubbingStatus.preparing:
+              icon = Icons.downloading;
+              color = Colors.orange;
+              busy = true;
+              label = '配音：准备中${progress != null ? ' ${(progress * 100).round()}%' : ''}';
+              break;
+            case DubbingStatus.cloning:
+              icon = Icons.auto_awesome;
+              color = Colors.orange;
+              busy = true;
+              label = '配音：克隆音色中';
+              break;
             case DubbingStatus.synthesizing:
-              tooltip = '配音：合成中';
+              icon = Icons.graphic_eq;
+              color = Colors.deepOrange;
+              busy = true;
+              label = '配音：合成中';
               break;
             case DubbingStatus.playing:
-              tooltip = '配音：播放中';
+              icon = Icons.record_voice_over;
+              color = colorScheme.primary;
+              label = '配音：播放中';
+              break;
+            case DubbingStatus.paused:
+              icon = Icons.pause_circle_filled;
+              color = Colors.amber;
+              label = '配音：已暂停';
               break;
             case DubbingStatus.error:
-              tooltip = '配音：${dubbingState.errorMessage ?? '出错'}';
+              icon = Icons.error_outline;
+              color = colorScheme.error;
+              label = '配音：${dubbingState.errorMessage ?? '出错'}';
               break;
             case DubbingStatus.disabled:
             case DubbingStatus.idle:
-              tooltip = dubbingState.reason == DubbingBlockReason.none
-                  ? '配音：开'
-                  : '配音：${dubbingState.errorMessage ?? '暂不可用'}';
+              if (dubbingState.reason != DubbingBlockReason.none) {
+                icon = Icons.info_outline;
+                color = Colors.amber;
+                label = '配音：${dubbingState.errorMessage ?? '暂不可用'}';
+              } else {
+                icon = Icons.record_voice_over_outlined;
+                color = Colors.blueGrey;
+                label = '配音：待命';
+              }
               break;
           }
         }
+        final tooltip = (message != null &&
+                (dubbingState.status == DubbingStatus.preparing ||
+                    dubbingState.status == DubbingStatus.cloning))
+            ? '$label\n$message'
+            : label;
+
+        final iconWidget = busy
+            ? SizedBox(
+                width: 32,
+                height: 32,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox(
+                      width: 30,
+                      height: 30,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        value: progress,
+                        color: color,
+                      ),
+                    ),
+                    Icon(icon, color: color, size: 18),
+                  ],
+                ),
+              )
+            : Icon(icon, color: color);
 
         return IconButton(
           tooltip: tooltip,
@@ -1005,28 +1069,94 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                 .read(ttsSettingsProvider.notifier)
                 .setDubbingEnabled(nextEnabled);
             if (!nextEnabled) return;
-            // 关闭状态下旧状态 reason 恒为 none；开启后读取新控制器状态，
-            // 缺 Key / 音色 / 字幕 / 服务时再弹出可见提示。
+            // 旧 Fish 路径缺 Key / 音色 / 字幕时弹出可见提示；
+            // 本地路径的下载/克隆失败由控制器 onFatalError 统一提示并自动关闭。
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!context.mounted) return;
               final nextState = ref.read(dubbingStateProvider);
-              if (nextState.reason != DubbingBlockReason.none) {
+              if (nextState.reason != DubbingBlockReason.none && nextState.status == DubbingStatus.idle) {
                 messenger.showSnackBar(
                   SnackBar(
-                    content: Text(
-                      nextState.errorMessage ?? '配音暂不可用',
-                    ),
+                    content: Text(nextState.errorMessage ?? '配音暂不可用'),
                     behavior: SnackBarBehavior.floating,
                   ),
                 );
               }
             });
           },
-          icon: Icon(
-            Icons.record_voice_over,
-            color: settings.dubbingEnabled
-                ? Theme.of(context).colorScheme.primary
-                : null,
+          icon: iconWidget,
+        );
+      },
+    );
+  }
+
+  Widget _buildDubbingProgressBanner() {
+    return Consumer(
+      builder: (context, ref, child) {
+        final settings = ref.watch(ttsSettingsProvider);
+        final dubbingState = ref.watch(dubbingStateProvider);
+        if (!settings.dubbingEnabled) return const SizedBox.shrink();
+        final status = dubbingState.status;
+        if (status != DubbingStatus.preparing &&
+            status != DubbingStatus.cloning) {
+          return const SizedBox.shrink();
+        }
+        final colorScheme = Theme.of(context).colorScheme;
+        final progress = dubbingState.progress;
+        final message = dubbingState.progressMessage ??
+            (status == DubbingStatus.cloning ? '正在克隆本地音色…' : '正在准备本地语音模型…');
+        return Positioned(
+          top: 56,
+          left: 16,
+          right: 16,
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.12),
+                    blurRadius: 10,
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      value: progress,
+                      color: Colors.orange,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  if (progress != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Text(
+                        '${(progress * 100).round()}%',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: Colors.orange,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         );
       },

@@ -359,6 +359,13 @@ class TtsVoiceProfile {
   final DateTime createdAt;
   final bool isDefault;
 
+  /// 音色来源键：`hash:<hash>` / `fp:<指纹>` / `work:<workId>:track:<trackId>`，
+  /// 用于按音频唯一标识复用已克隆音色；旧数据为空串。
+  final String sourceKey;
+
+  /// 本地音频文件内容 sha256 hex；旧数据为空串。
+  final String audioFingerprint;
+
   const TtsVoiceProfile({
     required this.id,
     required this.providerId,
@@ -369,6 +376,8 @@ class TtsVoiceProfile {
     this.durationMs = 0,
     required this.createdAt,
     this.isDefault = false,
+    this.sourceKey = '',
+    this.audioFingerprint = '',
   });
 
   TtsVoiceProfile copyWith({
@@ -381,6 +390,8 @@ class TtsVoiceProfile {
     int? durationMs,
     DateTime? createdAt,
     bool? isDefault,
+    String? sourceKey,
+    String? audioFingerprint,
   }) {
     return TtsVoiceProfile(
       id: id ?? this.id,
@@ -392,6 +403,8 @@ class TtsVoiceProfile {
       durationMs: durationMs ?? this.durationMs,
       createdAt: createdAt ?? this.createdAt,
       isDefault: isDefault ?? this.isDefault,
+      sourceKey: sourceKey ?? this.sourceKey,
+      audioFingerprint: audioFingerprint ?? this.audioFingerprint,
     );
   }
 
@@ -406,6 +419,8 @@ class TtsVoiceProfile {
       'durationMs': durationMs,
       'createdAt': createdAt.millisecondsSinceEpoch,
       'isDefault': isDefault,
+      'sourceKey': sourceKey,
+      'audioFingerprint': audioFingerprint,
     };
   }
 
@@ -430,6 +445,8 @@ class TtsVoiceProfile {
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAtMs),
       isDefault: json['isDefault'] == true,
+      sourceKey: json['sourceKey']?.toString() ?? '',
+      audioFingerprint: json['audioFingerprint']?.toString() ?? '',
     );
   }
 }

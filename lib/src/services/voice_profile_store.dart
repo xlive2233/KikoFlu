@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/tts_provider.dart';
+import 'dubbing/audio_source_identity.dart';
 
 class VoiceProfileStore {
   VoiceProfileStore({
@@ -123,6 +124,28 @@ class VoiceProfileStore {
     final profiles = await loadAll();
     for (final profile in profiles) {
       if (profile.isDefault) return profile;
+    }
+    return null;
+  }
+
+  /// 按音频身份查找可复用的已克隆 profile（只读，不改写存储）。
+  ///
+  /// 条件：remoteVoiceId 非空、身份匹配、providerId 相同；旧数据 providerId
+  /// 为空串时也兼容视为匹配。返回第一条命中的 profile。
+  Future<TtsVoiceProfile?> findReusableProfile({
+    required AudioSourceIdentity identity,
+    required String providerId,
+  }) async {
+    final profiles = await loadAll();
+    for (final profile in profiles) {
+      if (profile.remoteVoiceId.trim().isEmpty) continue;
+      final profileProviderId = profile.providerId.trim();
+      if (profileProviderId.isNotEmpty && profileProviderId != providerId) {
+        continue;
+      }
+      if (profileMatchesAudioIdentity(profile, identity)) {
+        return profile;
+      }
     }
     return null;
   }

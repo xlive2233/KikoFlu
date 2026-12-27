@@ -92,7 +92,7 @@ TtsSettings _settings({
     );
 
 void main() {
-  testWidgets('缓存命中：进入句播放片段并压低原声，句尾停止并恢复', (tester) async {
+  testWidgets('缓存命中：进入句播放片段并压低原声，句尾停止但保持压低', (tester) async {
     final player = _FakePlayer();
     final synthesizer = _FakeSynthesizer();
     synthesizer.cached = File('/tmp/cached.mp3');
@@ -119,11 +119,12 @@ void main() {
     expect(duckValues, contains(0.25));
     expect(controller.state.status, DubbingStatus.playing);
 
-    // 句尾：离开第一句，停止片段并恢复原声。
+    // 句尾：离开第一句，停止片段；100% 原声压低会话需保持到关闭配音。
+    final restoresBefore = restoreCalls;
     controller.onPosition(const Duration(milliseconds: 5000));
     await tester.pump();
     expect(player.stopCalls, greaterThan(0));
-    expect(restoreCalls, greaterThan(0));
+    expect(restoreCalls, restoresBefore);
   });
 
   testWidgets('未命中缓存：异步合成完成后播放合成文件', (tester) async {
@@ -149,7 +150,7 @@ void main() {
     expect(controller.state.status, DubbingStatus.playing);
   });
 
-  testWidgets('暂停：停止片段并恢复原声', (tester) async {
+  testWidgets('暂停：停止片段但保持原声压低', (tester) async {
     final player = _FakePlayer();
     final synthesizer = _FakeSynthesizer();
     synthesizer.cached = File('/tmp/cached.mp3');
@@ -166,13 +167,15 @@ void main() {
     controller.onPosition(const Duration(milliseconds: 1000));
     await tester.pump();
 
+    final restoresBefore = restoreCalls;
     controller.onPlaying(false);
     await tester.pump();
     expect(player.stopCalls, greaterThan(0));
-    expect(restoreCalls, greaterThan(0));
+    expect(restoreCalls, restoresBefore);
+    expect(controller.state.status, DubbingStatus.paused);
   });
 
-  testWidgets('切曲：停止片段、恢复原声并清空字幕状态', (tester) async {
+  testWidgets('切曲：停止片段、保持压低并清空字幕状态', (tester) async {
     final player = _FakePlayer();
     final synthesizer = _FakeSynthesizer();
     synthesizer.cached = File('/tmp/cached.mp3');
@@ -189,12 +192,13 @@ void main() {
     controller.onPosition(const Duration(milliseconds: 1000));
     await tester.pump();
 
+    final restoresBefore = restoreCalls;
     controller.onTrackChanged('track-2');
     await tester.pump();
     expect(controller.state.status, DubbingStatus.idle);
     expect(controller.state.activeLineIndex, isNull);
     expect(player.stopCalls, greaterThan(0));
-    expect(restoreCalls, greaterThan(0));
+    expect(restoreCalls, restoresBefore);
   });
 
   testWidgets('seek 大幅跳变：重置激活行，旧句状态不残留', (tester) async {
