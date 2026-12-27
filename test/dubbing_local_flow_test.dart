@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/audio_track.dart';
 import 'package:kikoeru_flutter/src/models/local_tts_backend.dart';
 import 'package:kikoeru_flutter/src/models/lyric/lyric_line.dart';
+import 'package:kikoeru_flutter/src/providers/dubbing_provider.dart';
+import 'package:kikoeru_flutter/src/providers/lyric_provider.dart';
 import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/dubbing_controller.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/dubbing_player.dart';
@@ -26,8 +28,7 @@ class _FakePlayer implements DubbingAudioPort {
   }
 
   @override
-  Future<void> pause() async {
-  }
+  Future<void> pause() async {}
 }
 
 class _FakeLocalEngine implements LocalTtsEngine {
@@ -121,30 +122,29 @@ class _FakeLocalEngine implements LocalTtsEngine {
 }
 
 LyricLine _line(String text, int startMs, int endMs) => LyricLine(
-      text: text,
-      startTime: Duration(milliseconds: startMs),
-      endTime: Duration(milliseconds: endMs),
-    );
+  text: text,
+  startTime: Duration(milliseconds: startMs),
+  endTime: Duration(milliseconds: endMs),
+);
 
 AudioTrack _track({String id = 't1', String? hash = 'h1'}) => AudioTrack(
-      id: id,
-      title: '测试音频 $id',
-      url: 'https://example.com/$id.mp3',
-      hash: hash,
-      workId: 42,
-    );
+  id: id,
+  title: '测试音频 $id',
+  url: 'https://example.com/$id.mp3',
+  hash: hash,
+  workId: 42,
+);
 
 TtsSettings _localSettings({
   bool enabled = true,
   double duckVolume = 0.25,
   int prefetchAhead = 1,
-}) =>
-    TtsSettings(
-      dubbingEnabled: enabled,
-      duckVolume: duckVolume,
-      prefetchAhead: prefetchAhead,
-      useLocalEngine: true,
-    );
+}) => TtsSettings(
+  dubbingEnabled: enabled,
+  duckVolume: duckVolume,
+  prefetchAhead: prefetchAhead,
+  useLocalEngine: true,
+);
 
 void main() {
   testWidgets('本地自动流程：准备→克隆→流式合成→播放→缓存复用，句间保持压低', (tester) async {
@@ -408,5 +408,123 @@ void main() {
     expect(controller.state.status, DubbingStatus.error);
     expect(restoreCalls, 1);
     expect(engine.ensureCalls, 0);
+  });
+
+  testWidgets('已有歌词后创建控制器并开启配音（暂停状态）：不卡等待字幕，克隆完成后保持暂停', (tester) async {
+    final engine = _FakeLocalEngine();
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+    );
+    final lyricState = LyricState(
+      lyrics: [_line('原文第一句', 0, 4000)],
+      translatedLyrics: [_line('中文第一句', 0, 4000)],
+      showTranslated: true,
+    );
+
+    initializeDubbingController(
+      controller: controller,
+      track: _track(id: 't1', hash: 'h1'),
+      lyricState: lyricState,
+      position: const Duration(milliseconds: 105000),
+      isPlaying: false,
+      settings: _localSettings(enabled: true),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(engine.ensureCalls, 1);
+    expect(engine.provisionCalls, 1);
+    expect(engine.provisionedLyrics.single.single.text, '中文第一句');
+    expect(engine.speakCalls, 0);
+    expect(controller.state.status, DubbingStatus.paused);
+    expect(controller.state.progressMessage, contains('本地音色已就绪'));
+  });
+
+  testWidgets('同一曲目重复发射不清空字幕、不打断就绪的本地配音', (tester) async {
+    final engine = _FakeLocalEngine();
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.onLyricsChanged([_line('保留字幕', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+    expect(engine.provisionCalls, 1);
+    expect(engine.speakCalls, 1);
+
+    // 模拟 currentTrackProvider 刷新详情重复发射同一曲目。
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    await tester.pump();
+
+    expect(engine.provisionCalls, 1);
+    expect(engine.speakCalls, 1);
+    expect(controller.state.progressMessage, isNot(contains('等待字幕')));
+    expect(controller.state.status, DubbingStatus.synthesizing);
+  });
+
+  testWidgets('等待字幕超时：15 秒后明确报错并自动终止，不无限挂起', (tester) async {
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    var restoreCalls = 0;
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () => restoreCalls++,
+      onFatalError: errors.add,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.preparing);
+    expect(controller.state.progressMessage, contains('等待字幕'));
+    expect(controller.state.progressMessage, contains('最多等待 15 秒'));
+    expect(engine.provisionCalls, 0);
+
+    await tester.pump(const Duration(milliseconds: 15000));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.error);
+    expect(controller.state.errorMessage, contains('等待字幕超时（15 秒）'));
+    expect(errors.single, contains('等待字幕超时'));
+    expect(restoreCalls, 1);
+    expect(engine.provisionCalls, 0);
+  });
+
+  testWidgets('切歌后立即开启配音：等新曲字幕落地再克隆，不用旧曲字幕卡住', (tester) async {
+    final engine = _FakeLocalEngine();
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.updateSettings(_localSettings(enabled: false));
+    controller.onLyricsChanged([_line('旧曲第一句', 0, 4000)], null, true);
+    await tester.pump();
+
+    // 切到新曲：旧字幕应被清空；此时立刻打开配音，新字幕尚未落地。
+    controller.onTrackChanged('h2', _track(id: 't2', hash: 'h2'));
+    await tester.pump();
+    controller.updateSettings(_localSettings(enabled: true));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.preparing);
+    expect(controller.state.progressMessage, contains('等待字幕'));
+    expect(engine.provisionCalls, 0);
+
+    controller.onLyricsChanged([_line('新曲第一句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 500));
+    await tester.pump();
+
+    expect(engine.provisionCalls, 1);
+    expect(engine.provisionedTracks.last.hash, 'h2');
+    expect(engine.provisionedLyrics.last.single.text, '新曲第一句');
+    expect(controller.state.status, DubbingStatus.synthesizing);
+    expect(engine.spokenTexts.single, '新曲第一句');
   });
 }

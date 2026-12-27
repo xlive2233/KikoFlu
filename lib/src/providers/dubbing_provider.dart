@@ -81,100 +81,138 @@ final localTtsEngineProvider = Provider<LocalTtsEngine?>((ref) {
   return engine;
 });
 
+/// 用当前曲目、字幕、进度、播放状态和设置初始化配音控制器。
+///
+/// 关键顺序：必须先建曲目上下文，再灌入字幕；反过来会让 `onTrackChanged`
+/// 把刚灌入的字幕清空，线程重建后永远不会再收到歌词流，从而卡在
+/// 「正在等待字幕加载后自动克隆音色…」。
+void initializeDubbingController({
+  required DubbingController controller,
+  required AudioTrack? track,
+  required LyricState lyricState,
+  required Duration? position,
+  required bool isPlaying,
+  required TtsSettings settings,
+}) {
+  controller.onTrackChanged(track?.hash ?? track?.id, track);
+  if (!lyricState.isLoading) {
+    controller.onLyricsChanged(
+      lyricState.displayLyrics,
+      lyricState.translatedLyrics,
+      settings.preferTranslatedText,
+    );
+  }
+  if (position != null) controller.onPosition(position);
+  controller.onPlaying(isPlaying);
+  controller.updateSettings(settings);
+}
+
 /// 配音调度控制器。订阅主播放器进度 / 状态 / 切曲 / 字幕流后驱动逐句配音。
 ///
 /// 设置变化通过 `ref.listen` 交给控制器 `updateSettings` 刷新，不再 `watch`
 /// 整个 settings，避免开关或保存设置时控制器被重建、丢失当前歌词与音色快照。
 final dubbingControllerProvider =
     StateNotifierProvider<DubbingController, DubbingState>((ref) {
-  final service = ref.watch(audioPlayerServiceProvider);
-  final settings = ref.read(ttsSettingsProvider);
-  final synthesizer = ref.watch(dubbingSynthesizerProvider);
-  final localEngine = ref.watch(localTtsEngineProvider);
+      final service = ref.watch(audioPlayerServiceProvider);
+      final settings = ref.read(ttsSettingsProvider);
+      final synthesizer = ref.watch(dubbingSynthesizerProvider);
+      final localEngine = ref.watch(localTtsEngineProvider);
 
-  late final DubbingController controller;
-  controller = DubbingController(
-    player: ref.watch(dubbingPlayerProvider),
-    synthesizer: _SynthesizerAdapter(synthesizer),
-    localEngine: localEngine,
-    onFatalError: (message) {
-      // 失败明确提示，并自动关闭配音开关（图标回到关闭，原声恢复）。
-      final messenger = rootScaffoldMessengerKey.currentState;
-      if (messenger != null) {
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text('中文配音已停止：$message'),
-              duration: const Duration(seconds: 5),
-            ),
-          );
-      }
-      try {
-        ref.read(ttsSettingsProvider.notifier).setDubbingEnabled(false);
-      } catch (_) {}
-    },
-    duckOriginalVolume: service.setDuckVolume,
-    restoreOriginalVolume: service.restoreDuckVolume,
-    initialSettings: settings,
-  );
+      late final DubbingController controller;
+      controller = DubbingController(
+        player: ref.watch(dubbingPlayerProvider),
+        synthesizer: _SynthesizerAdapter(synthesizer),
+        localEngine: localEngine,
+        onFatalError: (message) {
+          // 失败明确提示，并自动关闭配音开关（图标回到关闭，原声恢复）。
+          final messenger = rootScaffoldMessengerKey.currentState;
+          if (messenger != null) {
+            messenger
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text('中文配音已停止：$message'),
+                  duration: const Duration(seconds: 5),
+                ),
+              );
+          }
+          try {
+            ref.read(ttsSettingsProvider.notifier).setDubbingEnabled(false);
+          } catch (_) {}
+        },
+        duckOriginalVolume: service.setDuckVolume,
+        restoreOriginalVolume: service.restoreDuckVolume,
+        initialSettings: settings,
+      );
 
-  // 音色列表异步加载完成后回写默认 voiceId；后续克隆 / 设默认 / 删除都会刷新。
-  controller.applyProfiles(ref.read(voiceProfilesProvider));
+      // 音色列表异步加载完成后回写默认 voiceId；后续克隆 / 设默认 / 删除都会刷新。
+      controller.applyProfiles(ref.read(voiceProfilesProvider));
 
-  // 主动喂一次当前曲目、歌词、进度、播放状态，避免新控制器空白。
-  final lyricState = ref.read(lyricControllerProvider);
-  controller.onLyricsChanged(
-    lyricState.displayLyrics,
-    lyricState.translatedLyrics,
-    settings.preferTranslatedText,
-  );
-  final initialTrack = ref.read(currentTrackProvider).asData?.value;
-  controller.onTrackChanged(
-    initialTrack?.hash ?? initialTrack?.id,
-    initialTrack,
-  );
-  final initialPosition = ref.read(positionProvider).asData?.value;
-  if (initialPosition != null) controller.onPosition(initialPosition);
-  controller.onPlaying(ref.read(isPlayingProvider));
-  // 恢复已保存的总开关状态（开启时本地模式会自动准备模型并克隆）。
-  controller.updateSettings(settings);
+      // 主动喂一次当前曲目、歌词、进度、播放状态；顺序必须是先曲目后字幕。
+      final lyricState = ref.read(lyricControllerProvider);
+      final initialTrack = ref.read(currentTrackProvider).asData?.value;
+      initializeDubbingController(
+        controller: controller,
+        track: initialTrack,
+        lyricState: lyricState,
+        position: ref.read(positionProvider).asData?.value,
+        isPlaying: ref.read(isPlayingProvider),
+        settings: settings,
+      );
+      var lastTrackKey = initialTrack?.hash ?? initialTrack?.id;
 
-  ref.listen(ttsSettingsProvider, (_, next) {
-    controller.updateSettings(next);
-  });
+      ref.listen(ttsSettingsProvider, (_, next) {
+        controller.updateSettings(next);
+      });
 
-  ref.listen(voiceProfilesProvider, (_, next) {
-    controller.applyProfiles(next);
-  });
+      ref.listen(voiceProfilesProvider, (_, next) {
+        controller.applyProfiles(next);
+      });
 
-  ref.listen<AsyncValue<Duration>>(positionProvider, (_, next) {
-    next.whenData((position) {
-      controller.onPosition(position);
+      ref.listen<AsyncValue<Duration>>(positionProvider, (_, next) {
+        next.whenData((position) {
+          controller.onPosition(position);
+        });
+      });
+
+      ref.listen<bool>(isPlayingProvider, (_, next) {
+        controller.onPlaying(next);
+      });
+
+      ref.listen<AsyncValue<AudioTrack?>>(currentTrackProvider, (_, next) {
+        next.whenData((track) {
+          final trackKey = track?.hash ?? track?.id;
+          final sameTrack = trackKey != null && trackKey == lastTrackKey;
+          lastTrackKey = trackKey;
+          controller.onTrackChanged(trackKey, track);
+          if (sameTrack) {
+            // 同一曲目重复发射只刷新曲目对象；把当前已加载字幕再喂一次，防止控制器曾被错误清空。
+            final currentLyrics = ref.read(lyricControllerProvider);
+            if (!currentLyrics.isLoading) {
+              controller.onLyricsChanged(
+                currentLyrics.displayLyrics,
+                currentLyrics.translatedLyrics,
+                ref.read(ttsSettingsProvider).preferTranslatedText,
+              );
+            }
+          }
+        });
+      });
+
+      ref.listen<LyricState>(lyricControllerProvider, (_, next) {
+        // 切歌加载期间 LyricState.isLoading=true 会保留旧曲字幕；
+        // 跳过加载中状态，等新曲字幕真正落地后再灌给配音控制器，避免用旧字幕切新音频。
+        if (next.isLoading) return;
+        controller.onLyricsChanged(
+          next.displayLyrics,
+          next.translatedLyrics,
+          ref.read(ttsSettingsProvider).preferTranslatedText,
+        );
+      });
+
+      ref.onDispose(controller.dispose);
+      return controller;
     });
-  });
-
-  ref.listen<bool>(isPlayingProvider, (_, next) {
-    controller.onPlaying(next);
-  });
-
-  ref.listen<AsyncValue<AudioTrack?>>(currentTrackProvider, (_, next) {
-    next.whenData((track) {
-      controller.onTrackChanged(track?.hash ?? track?.id, track);
-    });
-  });
-
-  ref.listen<LyricState>(lyricControllerProvider, (_, next) {
-    controller.onLyricsChanged(
-      next.displayLyrics,
-      next.translatedLyrics,
-      ref.read(ttsSettingsProvider).preferTranslatedText,
-    );
-  });
-
-  ref.onDispose(controller.dispose);
-  return controller;
-});
 
 /// 对外暴露的配音状态（供 UI watch）。
 final dubbingStateProvider = Provider<DubbingState>((ref) {
