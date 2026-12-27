@@ -352,6 +352,20 @@ class SubtitleDirectoryPicker(
         return "$prefix~${stableNameSuffix(name)}${if (extension.isEmpty()) "" else ".$extension"}"
     }
 
+    private fun availableDestination(parent: File, name: String, identity: String): File {
+        val safe = sanitizeName(name)
+        var candidate = File(parent, safe)
+        var counter = 0
+        while (candidate.exists()) {
+            counter++
+            val extension = safe.substringAfterLast(., "")
+            val stem = if (extension.isEmpty()) safe else safe.dropLast(extension.length + 1)
+            candidate = File(parent, sanitizeName("$stem~${stableNameSuffix(identity)}-$counter" +
+                if (extension.isEmpty()) "" else ".$extension"))
+        }
+        return candidate
+    }
+
     private fun stableNameSuffix(value: String): String = java.security.MessageDigest
         .getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .take(6).joinToString("") { "%02x".format(it) }
