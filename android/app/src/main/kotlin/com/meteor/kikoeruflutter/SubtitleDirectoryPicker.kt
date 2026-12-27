@@ -358,7 +358,7 @@ class SubtitleDirectoryPicker(
         var counter = 0
         while (candidate.exists()) {
             counter++
-            val extension = safe.substringAfterLast(., "")
+            val extension = safe.substringAfterLast(".", "")
             val stem = if (extension.isEmpty()) safe else safe.dropLast(extension.length + 1)
             candidate = File(parent, sanitizeName("$stem~${stableNameSuffix(identity)}-$counter" +
                 if (extension.isEmpty()) "" else ".$extension"))
