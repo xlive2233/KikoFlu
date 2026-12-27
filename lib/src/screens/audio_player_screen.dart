@@ -973,7 +973,9 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
 
         final String tooltip;
         if (!settings.dubbingEnabled) {
-          tooltip = '配音：关';
+          tooltip = dubbingState.reason == DubbingBlockReason.none
+              ? '配音：关'
+              : '配音：${dubbingState.errorMessage ?? '暂不可用'}';
         } else {
           switch (dubbingState.status) {
             case DubbingStatus.synthesizing:
@@ -983,11 +985,13 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
               tooltip = '配音：播放中';
               break;
             case DubbingStatus.error:
-              tooltip = '配音：出错';
+              tooltip = '配音：${dubbingState.errorMessage ?? '出错'}';
               break;
             case DubbingStatus.disabled:
             case DubbingStatus.idle:
-              tooltip = '配音：开';
+              tooltip = dubbingState.reason == DubbingBlockReason.none
+                  ? '配音：开'
+                  : '配音：${dubbingState.errorMessage ?? '暂不可用'}';
               break;
           }
         }
@@ -995,9 +999,28 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
         return IconButton(
           tooltip: tooltip,
           onPressed: () {
+            final nextEnabled = !settings.dubbingEnabled;
+            final messenger = ScaffoldMessenger.of(context);
             ref
                 .read(ttsSettingsProvider.notifier)
-                .setDubbingEnabled(!settings.dubbingEnabled);
+                .setDubbingEnabled(nextEnabled);
+            if (!nextEnabled) return;
+            // 关闭状态下旧状态 reason 恒为 none；开启后读取新控制器状态，
+            // 缺 Key / 音色 / 字幕 / 服务时再弹出可见提示。
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!context.mounted) return;
+              final nextState = ref.read(dubbingStateProvider);
+              if (nextState.reason != DubbingBlockReason.none) {
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      nextState.errorMessage ?? '配音暂不可用',
+                    ),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
+            });
           },
           icon: Icon(
             Icons.record_voice_over,

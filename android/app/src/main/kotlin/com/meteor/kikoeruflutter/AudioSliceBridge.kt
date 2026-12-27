@@ -60,8 +60,12 @@ class AudioSliceBridge(
     }
 
     private fun sliceToWav(path: String, startMs: Int, endMs: Int): ByteArray {
+        if (startMs < 0 || endMs <= startMs) {
+            throw IllegalArgumentException("无效的切片区间: startMs=$startMs, endMs=$endMs")
+        }
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var codecStarted = false
         try {
             extractor.setDataSource(path)
 
@@ -91,6 +95,7 @@ class AudioSliceBridge(
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
+            codecStarted = true
 
             val pcm = ByteArrayOutputStream()
             val startUs = startMs * 1000L
@@ -170,7 +175,7 @@ class AudioSliceBridge(
 
             return buildWav(pcm.toByteArray(), sampleRate, channelCount)
         } finally {
-            codec?.stop()
+            if (codecStarted) codec?.stop()
             codec?.release()
             extractor.release()
         }

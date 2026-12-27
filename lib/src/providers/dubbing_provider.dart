@@ -58,12 +58,14 @@ final dubbingPlayerProvider = Provider<DubbingPlayer>((ref) {
 });
 
 /// 配音调度控制器。订阅主播放器进度 / 状态 / 切曲 / 字幕流后驱动逐句配音。
+///
+/// 设置变化通过 `ref.listen` 交给控制器 `updateSettings` 刷新，不再 `watch`
+/// 整个 settings，避免开关或保存设置时控制器被重建、丢失当前歌词与音色快照。
 final dubbingControllerProvider =
     StateNotifierProvider<DubbingController, DubbingState>((ref) {
   final service = ref.watch(audioPlayerServiceProvider);
-  final settings = ref.watch(ttsSettingsProvider);
+  final settings = ref.read(ttsSettingsProvider);
   final synthesizer = ref.watch(dubbingSynthesizerProvider);
-  final store = ref.watch(voiceProfileStoreProvider);
 
   final controller = DubbingController(
     player: ref.watch(dubbingPlayerProvider),
@@ -73,26 +75,23 @@ final dubbingControllerProvider =
     initialSettings: settings,
   );
 
-  // 异步解析默认音色对应的远端 voiceId；加载完成后回写控制器快照。
-  store.loadAll().then((profiles) {
-    TtsVoiceProfile? profile;
-    for (final p in profiles) {
-      if (p.isDefault) {
-        profile = p;
-        break;
-      }
-    }
-    if (profile == null && settings.defaultVoiceProfileId != null) {
-      for (final p in profiles) {
-        if (p.id == settings.defaultVoiceProfileId) {
-          profile = p;
-          break;
-        }
-      }
-    }
-    controller.updateSettings(settings, remoteVoiceId: profile?.remoteVoiceId);
-  }).catchError((_) {
-    // 音色列表读取失败不阻塞配音调度；控制器保持无音色状态，等待后续刷新。
+  // 音色列表异步加载完成后回写默认 voiceId；后续克隆 / 设默认 / 删除都会刷新。
+  controller.applyProfiles(ref.read(voiceProfilesProvider));
+
+  // 订阅只在后续变化触发；构造时主动喂一次当前歌词与偏好，避免新控制器空白。
+  final lyricState = ref.read(lyricControllerProvider);
+  controller.onLyricsChanged(
+    lyricState.displayLyrics,
+    lyricState.translatedLyrics,
+    settings.preferTranslatedText,
+  );
+
+  ref.listen(ttsSettingsProvider, (_, next) {
+    controller.updateSettings(next);
+  });
+
+  ref.listen(voiceProfilesProvider, (_, next) {
+    controller.applyProfiles(next);
   });
 
   ref.listen<AsyncValue<Duration>>(positionProvider, (_, next) {
@@ -113,7 +112,7 @@ final dubbingControllerProvider =
     controller.onLyricsChanged(
       next.displayLyrics,
       next.translatedLyrics,
-      settings.preferTranslatedText,
+      ref.read(ttsSettingsProvider).preferTranslatedText,
     );
   });
 

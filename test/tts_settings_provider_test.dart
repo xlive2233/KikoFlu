@@ -108,4 +108,12 @@ void main() {
     expect(container.read(voiceProfileStoreProvider), isNotNull);
     expect(container.read(dubbingSynthesizerProvider), isNotNull);
   });
+
+  test('音色列表 Provider 初始为空并可异步刷新', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(voiceProfilesProvider.notifier);
+    await notifier.reload();
+    expect(container.read(voiceProfilesProvider), isEmpty);
+  });
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../models/lyric/lyric_line.dart';
@@ -224,9 +225,9 @@ class ReferenceVoiceExtractor {
     final sampleHash = sha256.convert(hashInput).toString();
 
     final documentsDir = await _documentsDirProvider();
-    final sampleDir = Directory('${documentsDir.path}/voice_samples');
+    final sampleDir = Directory(p.join(documentsDir.path, 'voice_samples'));
     await sampleDir.create(recursive: true);
-    final sampleFile = File('${sampleDir.path}/$sampleHash.wav');
+    final sampleFile = File(p.join(sampleDir.path, '$sampleHash.wav'));
 
     final Uint8List wavBytes;
     if (Platform.isAndroid) {

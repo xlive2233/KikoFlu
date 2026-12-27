@@ -34,7 +34,10 @@ class DubbingPlayer implements DubbingAudioPort {
   double _volume = 1.0;
   bool _disposed = false;
 
-  static AudioPlayer _defaultFactory() => AudioPlayer();
+  static AudioPlayer _defaultFactory() => AudioPlayer(
+        handleInterruptions: false,
+        androidApplyAudioAttributes: false,
+      );
 
   AudioPlayer get _internal {
     return _player ??= _playerFactory();
@@ -50,6 +53,13 @@ class DubbingPlayer implements DubbingAudioPort {
   @override
   Future<void> playFile(File file, {double volume = 1.0}) async {
     if (_disposed) return;
+    if (!await file.exists()) {
+      throw FileSystemException('配音音频文件不存在', file.path);
+    }
+    final length = await file.length();
+    if (length == 0) {
+      throw FileSystemException('配音音频文件为空', file.path);
+    }
     _currentFile = file;
     _volume = volume.clamp(0.0, 1.0).toDouble();
     await _internal.setVolume(_volume);

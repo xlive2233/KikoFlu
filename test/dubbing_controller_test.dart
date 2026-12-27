@@ -67,14 +67,16 @@ LyricLine _line(String text, int startMs, int endMs) => LyricLine(
       endTime: Duration(milliseconds: endMs),
     );
 
-TtsSettings _settings({bool enabled = true}) => TtsSettings(
+TtsSettings _settings({bool enabled = true, String? apiKey = 'test-key'}) =>
+    TtsSettings(
       dubbingEnabled: enabled,
       activeProviderId: 'p1',
-      providers: const [
+      providers: [
         TtsProviderConfig(
           id: 'p1',
           name: 'Fish Audio',
           protocol: TtsProtocolType.fishAudio,
+          apiKey: apiKey ?? '',
         ),
       ],
       duckVolume: 0.25,
@@ -208,5 +210,178 @@ void main() {
     await tester.pump();
     expect(controller.state.activeLineIndex, isNull);
     expect(controller.state.status, DubbingStatus.idle);
+  });
+
+  test('压低程度映射：100% 对应因子 0.0，旧因子可回显百分比', () {
+    expect(TtsSettings.duckLevelToFactor(0), closeTo(1.0, 1e-9));
+    expect(TtsSettings.duckLevelToFactor(75), closeTo(0.25, 1e-9));
+    expect(TtsSettings.duckLevelToFactor(100), closeTo(0.0, 1e-9));
+    expect(TtsSettings.factorToDuckLevel(0.25), closeTo(75, 1e-9));
+    expect(TtsSettings.factorToDuckLevel(0.1), closeTo(90, 1e-9));
+  });
+
+  testWidgets('设置刷新不清空音色与当前歌词快照', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings(), remoteVoiceId: 'voice-1');
+    controller.onLyricsChanged([_line('保留句', 0, 4000)], null, true);
+
+    // 模拟设置页刷新：不传 remoteVoiceId，控制器必须保留旧音色。
+    controller.updateSettings(_settings());
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.playing);
+    expect(controller.state.activeText, '保留句');
+    expect(player.playedFile?.path, '/tmp/cached.mp3');
+  });
+
+  testWidgets('缺少 Fish API Key：标记原因且不进入合成', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings(apiKey: ''), remoteVoiceId: 'voice-1');
+    controller.onLyricsChanged([_line('缺 Key 句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.reason, DubbingBlockReason.missingApiKey);
+    expect(controller.state.status, DubbingStatus.idle);
+    expect(player.playedFile, isNull);
+    expect(synthesizer.synthCalls, 0);
+  });
+
+  testWidgets('缺少默认音色：标记原因且不进入合成', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings());
+    controller.applyProfiles(const <TtsVoiceProfile>[]);
+    controller.onLyricsChanged([_line('缺音色句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.reason, DubbingBlockReason.missingVoice);
+    expect(controller.state.status, DubbingStatus.idle);
+    expect(player.playedFile, isNull);
+    expect(synthesizer.synthCalls, 0);
+  });
+
+  testWidgets('空白音色 ID 视为缺少默认音色，不把空 reference_id 传给合成器',
+      (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings());
+    controller.applyProfiles([
+      TtsVoiceProfile(
+        id: 'profile-empty',
+        providerId: 'p1',
+        remoteVoiceId: '   ',
+        name: '空白音色',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+      ),
+    ]);
+    controller.onLyricsChanged([_line('空音色句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(controller.state.reason, DubbingBlockReason.missingVoice);
+    expect(controller.state.status, DubbingStatus.idle);
+    expect(player.playedFile, isNull);
+    expect(synthesizer.synthCalls, 0);
+  });
+
+  testWidgets('播放中收到无关设置变更，保留当前片段状态不闪回 idle',
+      (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings(), remoteVoiceId: 'voice-1');
+    controller.onLyricsChanged([_line('保留播放句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.playing);
+
+    controller.updateSettings(_settings());
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.playing);
+    expect(controller.state.activeText, '保留播放句');
+    expect(player.playedFile?.path, '/tmp/cached.mp3');
+  });
+
+  testWidgets('字幕为空：标记缺少可用字幕', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(_settings(), remoteVoiceId: 'voice-1');
+    controller.onLyricsChanged(const [], null, true);
+    await tester.pump();
+
+    expect(controller.state.reason, DubbingBlockReason.missingLyrics);
+    expect(controller.state.status, DubbingStatus.idle);
+  });
+
+  testWidgets('压低到 100% 时原声因子传入 0.0', (tester) async {
+    final player = _FakePlayer();
+    final synthesizer = _FakeSynthesizer();
+    synthesizer.cached = File('/tmp/cached.mp3');
+    final duckValues = <double>[];
+
+    final controller = DubbingController(
+      player: player,
+      synthesizer: synthesizer,
+      duckOriginalVolume: duckValues.add,
+      restoreOriginalVolume: () {},
+    );
+    controller.updateSettings(
+      _settings().copyWith(duckVolume: 0.0),
+      remoteVoiceId: 'voice-1',
+    );
+    controller.onLyricsChanged([_line('静音原声句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    await tester.pump();
+
+    expect(duckValues, contains(0.0));
+    expect(controller.state.status, DubbingStatus.playing);
   });
 }

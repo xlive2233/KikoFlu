@@ -54,6 +54,14 @@ class TtsSettings {
     return null;
   }
 
+  /// UI“原声压低程度”0–100% 换算为原声音量因子：100% → 0.0（完全静音）。
+  static double duckLevelToFactor(double level) =>
+      1 - level.clamp(0.0, 100.0) / 100.0;
+
+  /// 音量因子换算回 UI 压低程度百分比，兼容旧版本只保存因子的数据。
+  static double factorToDuckLevel(double factor) =>
+      (1 - factor.clamp(0.0, 1.0)) * 100.0;
+
   TtsSettings copyWith({
     bool? dubbingEnabled,
     String? activeProviderId,
@@ -234,6 +242,37 @@ final ttsCacheServiceProvider = Provider<TtsCacheService>(
 
 final voiceProfileStoreProvider = Provider<VoiceProfileStore>(
   (ref) => VoiceProfileStore(),
+);
+
+/// 音色列表状态通知器：包装 [VoiceProfileStore]，克隆 / 设默认 / 删除后
+/// 刷新 Riverpod 状态，让配音控制器立即解析最新默认音色。
+class VoiceProfilesNotifier extends StateNotifier<List<TtsVoiceProfile>> {
+  VoiceProfilesNotifier(this._store) : super(const <TtsVoiceProfile>[]);
+
+  final VoiceProfileStore _store;
+
+  Future<void> reload() async {
+    state = await _store.loadAll();
+  }
+
+  Future<void> upsert(TtsVoiceProfile profile) async {
+    await _store.upsert(profile);
+    await reload();
+  }
+
+  Future<void> delete(String id) async {
+    await _store.delete(id);
+    await reload();
+  }
+}
+
+final voiceProfilesProvider =
+    StateNotifierProvider<VoiceProfilesNotifier, List<TtsVoiceProfile>>(
+  (ref) {
+    final notifier = VoiceProfilesNotifier(ref.watch(voiceProfileStoreProvider));
+    notifier.reload();
+    return notifier;
+  },
 );
 
 final dubbingSynthesizerProvider = Provider<DubbingSynthesizer>(

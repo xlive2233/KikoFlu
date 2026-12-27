@@ -265,7 +265,11 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
         samplePath: sample.file.path,
         title: '当前作品参考音色',
       );
-      final store = ref.read(voiceProfileStoreProvider);
+      final profilesNotifier = ref.read(voiceProfilesProvider.notifier);
+      final settingsNotifier = ref.read(ttsSettingsProvider.notifier);
+      await profilesNotifier.reload();
+      final existing = ref.read(voiceProfilesProvider);
+      final hasDefault = existing.any((p) => p.isDefault);
       final profile = TtsVoiceProfile(
         id: 'profile-${DateTime.now().millisecondsSinceEpoch}',
         providerId: config.id,
@@ -275,11 +279,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
         sampleHash: sample.sampleHash,
         durationMs: sample.durationMs,
         createdAt: DateTime.now(),
-        isDefault: false,
+        isDefault: !hasDefault,
       );
-      await store.upsert(profile);
+      await profilesNotifier.upsert(profile);
+      if (profile.isDefault) {
+        await settingsNotifier.setDefaultVoiceProfile(profile.id);
+      }
       if (!mounted) return;
-      _showSnackBar('音色克隆完成，已保存到音色列表');
+      _showSnackBar(hasDefault ? '音色克隆完成，已保存到音色列表' : '音色克隆完成，已设为默认音色');
       setState(() {});
     } catch (error) {
       if (!mounted) return;
@@ -311,7 +318,11 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
         samplePath: sample.file.path,
         title: '本地音频参考音色',
       );
-      final store = ref.read(voiceProfileStoreProvider);
+      final profilesNotifier = ref.read(voiceProfilesProvider.notifier);
+      final settingsNotifier = ref.read(ttsSettingsProvider.notifier);
+      await profilesNotifier.reload();
+      final existing = ref.read(voiceProfilesProvider);
+      final hasDefault = existing.any((p) => p.isDefault);
       final profile = TtsVoiceProfile(
         id: 'profile-${DateTime.now().millisecondsSinceEpoch}',
         providerId: config.id,
@@ -321,11 +332,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
         sampleHash: '',
         durationMs: sample.sizeBytes,
         createdAt: DateTime.now(),
-        isDefault: false,
+        isDefault: !hasDefault,
       );
-      await store.upsert(profile);
+      await profilesNotifier.upsert(profile);
+      if (profile.isDefault) {
+        await settingsNotifier.setDefaultVoiceProfile(profile.id);
+      }
       if (!mounted) return;
-      _showSnackBar('音色克隆完成，已保存到音色列表');
+      _showSnackBar(hasDefault ? '音色克隆完成，已保存到音色列表' : '音色克隆完成，已设为默认音色');
       setState(() {});
     } catch (error) {
       if (!mounted) return;
@@ -387,7 +401,6 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   Widget build(BuildContext context) {
     final settings = ref.watch(ttsSettingsProvider);
     final gateway = ref.watch(ttsGatewayProvider);
-    final store = ref.watch(voiceProfileStoreProvider);
 
     return SettingsSubpageScaffold(
       title: '中文配音（TTS）',
@@ -498,20 +511,22 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '原声压低音量：${(settings.duckVolume * 100).round()}%',
+                    '原声压低程度：${TtsSettings.factorToDuckLevel(settings.duckVolume).round()}%',
                     style: const TextStyle(fontSize: 16),
                   ),
                   Slider(
-                    value: settings.duckVolume.clamp(0.1, 0.8),
-                    min: 0.1,
-                    max: 0.8,
-                    divisions: 7,
-                    label: '${(settings.duckVolume * 100).round()}%',
-                    onChanged: (value) =>
-                        ref.read(ttsSettingsProvider.notifier).setDuckVolume(value),
+                    value: TtsSettings.factorToDuckLevel(settings.duckVolume),
+                    min: 0,
+                    max: 100,
+                    divisions: 100,
+                    label:
+                        '${TtsSettings.factorToDuckLevel(settings.duckVolume).round()}%',
+                    onChanged: (level) => ref
+                        .read(ttsSettingsProvider.notifier)
+                        .setDuckVolume(TtsSettings.duckLevelToFactor(level)),
                   ),
                   const Text(
-                    '配音句内原声压到此比例；句间隙自动恢复正常音量。',
+                    '0% 不压低；100% 配音句内原声完全静音，句间隙自动恢复正常音量。',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ],
@@ -519,10 +534,9 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          FutureBuilder<List<TtsVoiceProfile>>(
-            future: store.loadAll(),
-            builder: (context, snapshot) {
-              final profiles = snapshot.data ?? const <TtsVoiceProfile>[];
+          Builder(
+            builder: (context) {
+              final profiles = ref.watch(voiceProfilesProvider);
               return SettingsSectionCard(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -550,17 +564,15 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                                   tooltip: '设为默认',
                                   icon: const Icon(Icons.star_outline),
                                   onPressed: () async {
-                                    await store.upsert(TtsVoiceProfile(
-                                      id: profile.id,
-                                      providerId: profile.providerId,
-                                      remoteVoiceId: profile.remoteVoiceId,
-                                      name: profile.name,
-                                      samplePath: profile.samplePath,
-                                      sampleHash: profile.sampleHash,
-                                      durationMs: profile.durationMs,
-                                      createdAt: profile.createdAt,
-                                      isDefault: true,
-                                    ));
+                                    final profilesNotifier =
+                                        ref.read(voiceProfilesProvider.notifier);
+                                    final settingsNotifier =
+                                        ref.read(ttsSettingsProvider.notifier);
+                                    await profilesNotifier.upsert(
+                                      profile.copyWith(isDefault: true),
+                                    );
+                                    await settingsNotifier
+                                        .setDefaultVoiceProfile(profile.id);
                                     if (mounted) setState(() {});
                                   },
                                 ),
@@ -568,7 +580,16 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                                 tooltip: '删除',
                                 icon: const Icon(Icons.delete_outline),
                                 onPressed: () async {
-                                  await store.delete(profile.id);
+                                  final profilesNotifier =
+                                      ref.read(voiceProfilesProvider.notifier);
+                                  final settingsNotifier =
+                                      ref.read(ttsSettingsProvider.notifier);
+                                  await profilesNotifier.delete(profile.id);
+                                  if (settings.defaultVoiceProfileId ==
+                                      profile.id) {
+                                    await settingsNotifier
+                                        .setDefaultVoiceProfile(null);
+                                  }
                                   if (mounted) setState(() {});
                                 },
                               ),
