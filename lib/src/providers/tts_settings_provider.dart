@@ -33,6 +33,15 @@ class TtsSettings {
   /// VoiceBag（本机 HTTP）引擎配置；选择 Pokka / ZipVoice 时不参与合成。
   final VoiceBagConfig voicebagConfig;
 
+  /// 参考音降噪档位：0 关，1 轻度，2 标准，3 强力。仅作用于参考人声编码前。
+  final int referenceDenoiseLevel;
+
+  /// 是否裁剪参考音首尾保守静音段；中间停顿保留。
+  final bool referenceTrimSilence;
+
+  /// 参考音处理顺序：`denoise_first` 先降噪后裁剪，`trim_first` 反之。
+  final String referenceProcessingOrder;
+
   const TtsSettings({
     this.dubbingEnabled = false,
     this.activeProviderId = 'fish-default',
@@ -45,6 +54,9 @@ class TtsSettings {
     this.useLocalEngine = true,
     this.localBackend = LocalTtsBackend.pokkaMini,
     this.voicebagConfig = const VoiceBagConfig(),
+    this.referenceDenoiseLevel = 0,
+    this.referenceTrimSilence = false,
+    this.referenceProcessingOrder = 'denoise_first',
   });
 
   /// 默认直连 Fish Audio 的 provider。
@@ -89,6 +101,9 @@ class TtsSettings {
     bool? useLocalEngine,
     LocalTtsBackend? localBackend,
     VoiceBagConfig? voicebagConfig,
+    int? referenceDenoiseLevel,
+    bool? referenceTrimSilence,
+    String? referenceProcessingOrder,
   }) {
     return TtsSettings(
       dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
@@ -104,6 +119,10 @@ class TtsSettings {
       useLocalEngine: useLocalEngine ?? this.useLocalEngine,
       localBackend: localBackend ?? this.localBackend,
       voicebagConfig: voicebagConfig ?? this.voicebagConfig,
+      referenceDenoiseLevel: referenceDenoiseLevel ?? this.referenceDenoiseLevel,
+      referenceTrimSilence: referenceTrimSilence ?? this.referenceTrimSilence,
+      referenceProcessingOrder:
+          referenceProcessingOrder ?? this.referenceProcessingOrder,
     );
   }
 
@@ -120,6 +139,9 @@ class TtsSettings {
       'useLocalEngine': useLocalEngine,
       'localBackend': localBackend.storageKey,
       'voicebagConfig': voicebagConfig.toJson(),
+      'referenceDenoiseLevel': referenceDenoiseLevel,
+      'referenceTrimSilence': referenceTrimSilence,
+      'referenceProcessingOrder': referenceProcessingOrder,
     };
   }
 
@@ -152,6 +174,11 @@ class TtsSettings {
             ? json['voicebagConfig'] as Map<String, Object?>
             : null,
       ),
+      referenceDenoiseLevel:
+          (json['referenceDenoiseLevel'] as num?)?.toInt() ?? 0,
+      referenceTrimSilence: json['referenceTrimSilence'] == true,
+      referenceProcessingOrder:
+          json['referenceProcessingOrder']?.toString() ?? 'denoise_first',
     );
   }
 }
@@ -266,6 +293,29 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
 
   Future<void> setVoicebagConfig(VoiceBagConfig config) =>
       _persist(state.copyWith(voicebagConfig: config));
+
+  Future<void> setReferenceDenoiseLevel(int level) => _persist(
+        state.copyWith(referenceDenoiseLevel: level.clamp(0, 3)),
+      );
+
+  Future<void> setReferenceTrimSilence(bool enabled) =>
+      _persist(state.copyWith(referenceTrimSilence: enabled));
+
+  Future<void> setReferenceProcessingOrder(String order) => _persist(
+        state.copyWith(
+          referenceProcessingOrder:
+              order == 'trim_first' ? 'trim_first' : 'denoise_first',
+        ),
+      );
+
+  /// 一键恢复参考音高级音频处理的安全默认值并立即生效。
+  Future<void> resetReferenceAudioSettings() => _persist(
+        state.copyWith(
+          referenceDenoiseLevel: 0,
+          referenceTrimSilence: false,
+          referenceProcessingOrder: 'denoise_first',
+        ),
+      );
 }
 
 final ttsSettingsProvider =

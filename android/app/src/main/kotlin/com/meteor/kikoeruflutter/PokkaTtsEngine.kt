@@ -116,6 +116,9 @@ class PokkaTtsEngine private constructor(
     }
 
     private fun handleEncode(call: MethodCall, result: MethodChannel.Result) {
+        val denoiseLevel = call.argument<Int>("denoiseLevel") ?: 0
+        val trimReferenceSilence = call.argument<Boolean>("trimReferenceSilence") ?: false
+        val referenceProcessingOrder = call.argument<String>("referenceProcessingOrder") ?: "denoise_first"
         val samplesAny = call.argument<Any>("samples")
         val samples: FloatArray = when (samplesAny) {
             is FloatArray -> samplesAny
@@ -137,7 +140,7 @@ class PokkaTtsEngine private constructor(
         }
         Thread({
             try {
-                val voice = PokkaNative.nativeEncodeVoice(samples)
+                val voice = PokkaNative.nativeEncodeVoice(samples, denoiseLevel, trimReferenceSilence, referenceProcessingOrder)
                 mainHandler.post { result.success(voice) }
             } catch (error: Throwable) {
                 mainHandler.post {
@@ -230,8 +233,8 @@ class PokkaTtsEngine private constructor(
                     )
                 )
                 added++
-                // 预取最多保留 2 段：优先保证当前句不卡顿，避免后台预取挤占合成线程。
-                if (added >= 2) break
+                // 预取最多保留 3 段：优先保证当前句不卡顿，避免后台预取挤占合成线程。
+                if (added >= 3) break
             }
             startWorkerLocked()
             lock.notifyAll()

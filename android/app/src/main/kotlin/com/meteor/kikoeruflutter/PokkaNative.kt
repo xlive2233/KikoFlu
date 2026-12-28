@@ -15,7 +15,12 @@ object PokkaNative {
     external fun nativeInit(bundleDir: String): Boolean
 
     /** 把 24kHz 单声道参考人声编码为 PKV1 音色缓存字节。 */
-    external fun nativeEncodeVoice(samples: FloatArray): ByteArray
+    external fun nativeEncodeVoice(
+        samples: FloatArray,
+        denoiseLevel: Int,
+        trimReferenceSilence: Boolean,
+        referenceProcessingOrder: String,
+    ): ByteArray
 
     /** 流式合成中文语音，分块回调 [callback]；回调返回 false 时立即取消。返回解码步数。 */
     external fun nativeSpeak(

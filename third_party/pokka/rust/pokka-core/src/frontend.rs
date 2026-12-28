@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
+use jpreprocess::{DefaultTokenizer, JPreprocess, SystemDictionaryConfig};
 
 // ============================================================================
 // Pure-Rust ByteLevel BPE Tokenizer (loads HuggingFace tokenizer-v5.json)
@@ -649,6 +650,7 @@ pub struct PokkaFrontend {
     fr_ipa: OnceLock<Option<CompactStrMap>>,
     ru_stress: OnceLock<Option<CompactU16Map>>,
     zh_phrases: OnceLock<Option<crate::readings::Phrases>>,
+    ja_provider: OnceLock<Option<JPreprocess<DefaultTokenizer>>>,
     en_ipa_set: HashSet<char>,
     fr_skip_set: HashSet<&'static str>,
 }
@@ -660,6 +662,7 @@ impl PokkaFrontend {
             tokenizer,
             assets_dir: None,
             zh_phrases: OnceLock::new(),
+            ja_provider: OnceLock::new(),
             en_us: OnceLock::new(),
             en_gb: OnceLock::new(),
             en_pos: OnceLock::new(),
@@ -680,6 +683,14 @@ impl PokkaFrontend {
         let assets = dir.join("assets");
         if assets.is_dir() {
             fe.assets_dir = Some(assets);
+        }
+        let ja_dir = dir.join("ja_dict");
+        if ja_dir.is_dir() {
+            let system = SystemDictionaryConfig::File(ja_dir)
+                .load()
+                .map_err(|e| format!("日语词典加载失败：{e}"))?;
+            fe.ja_provider =
+                OnceLock::from(Some(JPreprocess::with_dictionaries(system, None)));
         }
         Ok(fe)
     }
@@ -741,6 +752,39 @@ impl PokkaFrontend {
         self.zh_phrases
             .get_or_init(|| self.load_asset("zh_phrases.json.gz", Self::parse_zh_bytes))
             .as_ref()
+    }
+
+    /// v2 模型包内是否已附带可读取的日语形态素词典。
+    pub fn has_ja_dict(&self) -> bool {
+        self.ja_provider
+            .get()
+            .and_then(|provider| provider.as_ref())
+            .is_some()
+    }
+
+    fn ja_provider(&self) -> Result<&JPreprocess<DefaultTokenizer>, String> {
+        self.ja_provider
+            .get()
+            .and_then(|provider| provider.as_ref())
+            .ok_or_else(|| "日语发音词典未就绪，请升级到 Pokka Mini v2 模型".to_string())
+    }
+
+    fn encode_japanese_result(&self, norm: &str) -> Result<Vec<u32>, String> {
+        let provider = self.ja_provider()?;
+        let read = |span: &str| -> Result<Vec<String>, String> {
+            let labels = provider
+                .extract_fullcontext(span)
+                .map_err(|e| format!("日语形态素解析失败：{e}"))?;
+            let labels: Vec<String> = labels.iter().map(ToString::to_string).collect();
+            ja_fullcontext_tokens(&labels)
+        };
+        let mut ids: Vec<_> = self
+            .tokenizer
+            .token_to_id("<|lang:ja|>")
+            .into_iter()
+            .collect();
+        ids.extend(crate::readings::japanese(&self.tokenizer, norm, read)?);
+        Ok(ids)
     }
 
     fn parse_fr_bytes(bytes: &[u8]) -> Result<CompactStrMap, String> {
@@ -1230,6 +1274,7 @@ impl PokkaFrontend {
             "fr" => self.encode_fr(&norm),
             "ru" => self.encode_ru(&norm),
             "ko" => self.encode_ko(&norm),
+            "ja" => self.encode_japanese_result(&norm).unwrap_or_default(),
             "zh" => crate::readings::encode(&self.tokenizer, lang, &norm, self.zh_phrases()),
             "yue" => crate::readings::encode(&self.tokenizer, lang, &norm, None),
             _ => self.tokenizer.encode_literal(&norm),
@@ -1253,6 +1298,121 @@ impl PokkaFrontend {
         })
         .unwrap()
     }
+}
+
+
+static JA_PHONE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+static JA_ACCENT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+static JA_FALL_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+fn ja_mora_table() -> HashMap<String, String> {
+    const ROWS: [(&str, &str); 23] = [
+        ("", "ア イ ウ エ オ"),
+        ("k", "カ キ ク ケ コ"),
+        ("g", "ガ ギ グ ゲ ゴ"),
+        ("s", "サ スィ ス セ ソ"),
+        ("z", "ザ ズィ ズ ゼ ゾ"),
+        ("t", "タ ティ トゥ テ ト"),
+        ("d", "ダ ディ ドゥ デ ド"),
+        ("n", "ナ ニ ヌ ネ ノ"),
+        ("h", "ハ ヒ フ ヘ ホ"),
+        ("b", "バ ビ ブ ベ ボ"),
+        ("p", "パ ピ プ ペ ポ"),
+        ("m", "マ ミ ム メ モ"),
+        ("r", "ラ リ ル レ ロ"),
+        ("y", "ヤ イ ユ イェ ヨ"),
+        ("w", "ワ ウィ ウ ウェ ウォ"),
+        ("f", "ファ フィ フ フェ フォ"),
+        ("v", "ヴァ ヴィ ヴ ヴェ ヴォ"),
+        ("ts", "ツァ ツィ ツ ツェ ツォ"),
+        ("sh", "シャ シ シュ シェ ショ"),
+        ("ch", "チャ チ チュ チェ チョ"),
+        ("j", "ジャ ジ ジュ ジェ ジョ"),
+        ("kw", "クヮ クィ ク クェ クォ"),
+        ("gw", "グヮ グィ グ グェ グォ"),
+    ];
+    let vowels = ["a", "i", "u", "e", "o"];
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (onset, row) in ROWS {
+        let kana: Vec<&str> = row.split_whitespace().collect();
+        for (vowel, kana) in vowels.iter().zip(kana.iter()) {
+            map.insert(format!("{onset}{vowel}"), kana.to_string());
+        }
+    }
+    for (onset, base) in [
+        ("k", "キ"), ("g", "ギ"), ("t", "テ"), ("d", "デ"), ("n", "ニ"),
+        ("h", "ヒ"), ("b", "ビ"), ("p", "ピ"), ("m", "ミ"), ("r", "リ"),
+        ("f", "フ"), ("v", "ヴ"),
+    ] {
+        map.insert(format!("{onset}yi"), base.to_string());
+        for (vowel, small) in [("a", "ャ"), ("u", "ュ"), ("e", "ェ"), ("o", "ョ")] {
+            map.insert(format!("{onset}y{vowel}"), format!("{base}{small}"));
+        }
+    }
+    map.insert("N".to_string(), "ン".to_string());
+    map.insert("cl".to_string(), "ッ".to_string());
+    map
+}
+
+/// Mirror upstream Pokka Python `fullcontext_tokens`: OpenJTalk full-context
+/// labels are converted to the model's `<ja:…>` kana and pitch accent tokens.
+fn ja_fullcontext_tokens(labels: &[String]) -> Result<Vec<String>, String> {
+    let phone_re = JA_PHONE_RE.get_or_init(|| {
+        regex::Regex::new(r"-([^+]+)\+").expect("ja phone regex")
+    });
+    let accent_re = JA_ACCENT_RE.get_or_init(|| {
+        regex::Regex::new(r"/A:-?\d+\+(\d+)\+(\d+)").expect("ja accent regex")
+    });
+    let fall_re = JA_FALL_RE.get_or_init(|| {
+        regex::Regex::new(r"/F:\d+_(\d+)#").expect("ja fall regex")
+    });
+    let morae = ja_mora_table();
+    let vowels = ["a", "i", "u", "e", "o"];
+    let mut out = Vec::new();
+    let mut consonant = String::new();
+
+    for label in labels {
+        let text = label.to_string();
+        let Some(phone_caps) = phone_re.captures(&text) else { continue };
+        let phone = phone_caps[1].to_string();
+        if phone == "sil" || phone == "pau" {
+            consonant.clear();
+            continue;
+        }
+        let is_vowel = vowels.contains(&phone.as_str());
+        if !is_vowel && phone != "N" && phone != "cl" {
+            consonant = phone;
+            continue;
+        }
+        let key = if phone == "N" || phone == "cl" {
+            phone.clone()
+        } else {
+            format!("{consonant}{phone}")
+        };
+        consonant.clear();
+        let Some(mora) = morae.get(&key) else {
+            return Err(format!("未映射的日语音拍：{key}"));
+        };
+        for ch in mora.chars() {
+            out.push(format!("<ja:{ch}>"));
+        }
+        if let Some(accent) = accent_re.captures(&text) {
+            let nucleus = fall_re
+                .captures(&text)
+                .and_then(|caps| caps.get(1))
+                .and_then(|m| m.as_str().parse::<usize>().ok());
+            let accent_word = accent[1].parse::<usize>().unwrap_or(0);
+            let accent_mora = accent[2].parse::<usize>().unwrap_or(0);
+            if accent_mora == 1 {
+                out.push("<ja:/>".to_string());
+            } else if let Some(nucleus) = nucleus {
+                if accent_word == nucleus {
+                    out.push("<ja:↓>".to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn emit_phon_with_space(
@@ -1659,6 +1819,33 @@ impl SilenceStopMonitor {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod ja_frontend_tests {
+    use super::*;
+
+    #[test]
+    fn converts_vowel_mora_and_accent() {
+        let labels = vec![
+            "a^a-a+o=/A:-3+1+7/F:7_4#0_xx@1_3|1_12".to_string(),
+        ];
+        let tokens = ja_fullcontext_tokens(&labels).unwrap();
+        assert!(tokens.iter().any(|t| t == "<ja:ア>"));
+    }
+
+    #[test]
+    fn loads_v2_dict_when_present_and_skips_gracefully_without_it() {
+        let dir = PathBuf::from("/tmp/pokka_v2x");
+        if dir.join("ja_dict").is_dir() {
+            let frontend = PokkaFrontend::from_bundle_dir(&dir).unwrap();
+            assert!(frontend.has_ja_dict());
+            let ids = frontend
+                .encode_japanese_result("お願いします")
+                .expect("v2 dictionary should resolve Japanese");
+            assert!(!ids.is_empty());
+        }
     }
 }
 

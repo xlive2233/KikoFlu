@@ -892,6 +892,11 @@ class DubbingController extends StateNotifier<DubbingState> {
     );
   }
 
+  /// 假名优先判为日语；纯汉字/中文保持 zh，避免中文被误判为日语。
+  String detectPokkaLanguage(String text) {
+    return RegExp(r'[ぁ-ゖァ-ヶー]').hasMatch(text) ? 'ja' : 'zh';
+  }
+
   Future<void> _speakLocal({
     required LocalTtsEngine engine,
     required int generation,
@@ -905,7 +910,7 @@ class DubbingController extends StateNotifier<DubbingState> {
         text: text,
         voice: voice,
         utteranceId: segmentId,
-        language: 'zh',
+        language: detectPokkaLanguage(text),
         prefetchTexts: prefetchTexts,
       );
     } catch (error) {

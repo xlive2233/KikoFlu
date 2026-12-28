@@ -259,4 +259,40 @@ void main() {
     expect(loaded.length, 2);
     expect(loaded.every((p) => !p.isDefault), isTrue);
   });
+
+  test('参考音高级音频处理默认关闭、可持久化并一键恢复默认', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(ttsSettingsProvider.notifier);
+    await pumpLoad();
+
+    var settings = container.read(ttsSettingsProvider);
+    expect(settings.referenceDenoiseLevel, 0);
+    expect(settings.referenceTrimSilence, isFalse);
+    expect(settings.referenceProcessingOrder, 'denoise_first');
+
+    await notifier.setReferenceDenoiseLevel(3);
+    await notifier.setReferenceTrimSilence(true);
+    await notifier.setReferenceProcessingOrder('trim_first');
+
+    final prefs = await SharedPreferences.getInstance();
+    final decoded =
+        jsonDecode(prefs.getString(TtsSettingsNotifier.preferenceKey)!)
+            as Map<String, Object?>;
+    expect(decoded['referenceDenoiseLevel'], 3);
+    expect(decoded['referenceTrimSilence'], isTrue);
+    expect(decoded['referenceProcessingOrder'], 'trim_first');
+
+    final fresh = TtsSettingsNotifier(prefs: prefs);
+    await pumpLoad();
+    expect(fresh.state.referenceDenoiseLevel, 3);
+    expect(fresh.state.referenceTrimSilence, isTrue);
+    expect(fresh.state.referenceProcessingOrder, 'trim_first');
+
+    await fresh.resetReferenceAudioSettings();
+    expect(fresh.state.referenceDenoiseLevel, 0);
+    expect(fresh.state.referenceTrimSilence, isFalse);
+    expect(fresh.state.referenceProcessingOrder, 'denoise_first');
+  });
+
 }

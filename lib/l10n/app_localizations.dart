@@ -6833,6 +6833,42 @@ abstract class S {
   /// In en, this message translates to:
   /// **'List'**
   String get playlistDisplayFormatList;
+
+  /// No description provided for @referenceAudioTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced audio processing (reference voice)'**
+  String get referenceAudioTitle;
+
+  /// No description provided for @referenceAudioDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default.'**
+  String get referenceAudioDescription;
+
+  /// No description provided for @referenceDenoiseLevel.
+  ///
+  /// In en, this message translates to:
+  /// **'Background noise removal'**
+  String get referenceDenoiseLevel;
+
+  /// No description provided for @referenceTrimSilence.
+  ///
+  /// In en, this message translates to:
+  /// **'Trim edge silence'**
+  String get referenceTrimSilence;
+
+  /// No description provided for @referenceProcessingOrder.
+  ///
+  /// In en, this message translates to:
+  /// **'Processing order'**
+  String get referenceProcessingOrder;
+
+  /// No description provided for @referenceReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore defaults'**
+  String get referenceReset;
 }
 
 class _SDelegate extends LocalizationsDelegate<S> {

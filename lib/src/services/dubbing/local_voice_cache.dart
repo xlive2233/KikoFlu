@@ -1,5 +1,6 @@
 // 本地音色磁盘缓存：严格按“同一音频”维度（sourceKey / 音频内容指纹）复用，
 // 同一作品内不同音频分别克隆；不依赖 Fish profile，也不影响旧 Fish 数据结构。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -72,6 +73,20 @@ class LocalVoiceCache {
   static const String _indexFileName = 'voices.json';
 
   final Future<Directory> Function() _documentsDirProvider;
+  Completer<void>? _mutex;
+
+  /// 串行化索引读写，避免预取/切歌并发时两个 save 互相覆盖尚未落盘的记录。
+  Future<T> _withLock<T>(Future<T> Function() action) async {
+    final previous = _mutex;
+    final current = Completer<void>();
+    _mutex = current;
+    if (previous != null) await previous.future;
+    try {
+      return await action();
+    } finally {
+      current.complete();
+    }
+  }
 
   Future<Directory> _cacheDir() async {
     final docs = await _documentsDirProvider();
@@ -169,7 +184,8 @@ class LocalVoiceCache {
   }
 
   /// 查找可复用记录；损坏/缺失的缓存文件会自动清理。
-  Future<LocalVoiceRecord?> findByIdentity(AudioSourceIdentity identity) async {
+  Future<LocalVoiceRecord?> findByIdentity(AudioSourceIdentity identity) {
+    return _withLock(() async {
     final records = await _loadRecords();
     LocalVoiceRecord? matched;
     for (final record in records.reversed) {
@@ -196,6 +212,7 @@ class LocalVoiceCache {
       referenceEndMs: matched.referenceEndMs,
       referenceDurationMs: matched.referenceDurationMs,
     );
+    });
   }
 
   /// 读取记录对应的 PKV1 字节；文件丢失或无效返回 null。
@@ -209,6 +226,17 @@ class LocalVoiceCache {
     }
   }
 
+  /// 测试辅助：返回当前匹配身份的索引记录，便于并发保存断言。
+  Future<List<LocalVoiceRecord>> findRecordsForTest(
+      AudioSourceIdentity identity) {
+    return _withLock(() async {
+      final records = await _loadRecords();
+      return records
+          .where((record) => _recordMatches(record, identity))
+          .toList();
+    });
+  }
+
   /// 保存新克隆的音色并更新索引。
   Future<LocalVoiceRecord> save({
     required String sourceKey,
@@ -218,7 +246,8 @@ class LocalVoiceCache {
     int? referenceEndMs,
     int? referenceDurationMs,
     DateTime? now,
-  }) async {
+  }) {
+    return _withLock(() async {
     final dir = await _cacheDir();
     final digest = sha256.convert(utf8.encode(sourceKey)).toString();
     final id = 'pokka_${digest.substring(0, 16)}';
@@ -249,5 +278,6 @@ class LocalVoiceCache {
       referenceEndMs: record.referenceEndMs,
       referenceDurationMs: record.referenceDurationMs,
     );
+    });
   }
 }

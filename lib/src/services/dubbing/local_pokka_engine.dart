@@ -37,8 +37,14 @@ class PokkaMiniEngine implements LocalTtsEngine {
     ReferenceVoiceExtractor? extractor,
     MethodChannel? channel,
     Future<Directory> Function()? documentsDirProvider,
+    int referenceDenoiseLevel = 0,
+    bool referenceTrimSilence = false,
+    String referenceProcessingOrder = 'denoise_first',
   })  : _documentsDirProvider =
             documentsDirProvider ?? getApplicationDocumentsDirectory,
+        _referenceDenoiseLevel = referenceDenoiseLevel,
+        _referenceTrimSilence = referenceTrimSilence,
+        _referenceProcessingOrder = referenceProcessingOrder,
         _channel = channel ??
             const MethodChannel('com.meteor.kikoeruflutter/pokka_tts') {
     final dirProvider = _documentsDirProvider;
@@ -75,6 +81,9 @@ class PokkaMiniEngine implements LocalTtsEngine {
   late final LocalVoiceCache _voiceCache;
   late final ReferenceVoiceExtractor _extractor;
   late final LocalVoiceProvisioner _provisioner;
+  final int _referenceDenoiseLevel;
+  final bool _referenceTrimSilence;
+  final String _referenceProcessingOrder;
   final StreamController<LocalUtteranceEvent> _events =
       StreamController<LocalUtteranceEvent>.broadcast();
   bool _engineReady = false;
@@ -186,6 +195,9 @@ class PokkaMiniEngine implements LocalTtsEngine {
             samples.offsetInBytes,
             samples.lengthInBytes,
           ),
+          'denoiseLevel': _referenceDenoiseLevel,
+          'trimReferenceSilence': _referenceTrimSilence,
+          'referenceProcessingOrder': _referenceProcessingOrder,
         },
       );
       return _toBytes(raw, '本地克隆音色失败：未返回音色数据');

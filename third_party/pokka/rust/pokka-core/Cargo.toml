@@ -26,6 +26,7 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
 unicode-script = "0.5.9"
 unicode-general-category = "1.1.0"
+jpreprocess = { version = "0.17.0", default-features = false, features = ["tokenizer"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 metal = { version = "0.31", optional = true }

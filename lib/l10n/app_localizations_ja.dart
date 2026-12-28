@@ -3732,4 +3732,23 @@ class SJa extends S {
 
   @override
   String get playlistDisplayFormatList => 'リスト';
+
+  @override
+  String get referenceAudioTitle => '参考音向け高度音声処理';
+
+  @override
+  String get referenceAudioDescription =>
+      'クローン音色に使う参考音のみに適用し、合成再生には影響しません。ノイズ除去と端末無音裁剪は既定でオフです。';
+
+  @override
+  String get referenceDenoiseLevel => '背景ノイズ除去';
+
+  @override
+  String get referenceTrimSilence => '端末の無音を裁剪';
+
+  @override
+  String get referenceProcessingOrder => '処理順序';
+
+  @override
+  String get referenceReset => '既定値に戻す';
 }

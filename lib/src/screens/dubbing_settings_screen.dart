@@ -672,6 +672,90 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
               ),
             ),
           ),
+          if (settings.localBackend == LocalTtsBackend.pokkaMini) ...[
+            const SizedBox(height: 16),
+            SettingsSectionCard(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.graphic_eq, color: Colors.blueGrey),
+                        SizedBox(width: 8),
+                        Text(
+                          '高级音频处理（参考音）',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '仅处理克隆音色所用的参考音，不影响合成朗读；默认关闭降噪和首尾静音裁剪。',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      initialValue: settings.referenceDenoiseLevel,
+                      decoration: const InputDecoration(labelText: '底噪消除'),
+                      items: const [
+                        DropdownMenuItem(value: 0, child: Text('关')),
+                        DropdownMenuItem(value: 1, child: Text('轻度')),
+                        DropdownMenuItem(value: 2, child: Text('标准')),
+                        DropdownMenuItem(value: 3, child: Text('强力')),
+                      ],
+                      onChanged: (value) => ref
+                          .read(ttsSettingsProvider.notifier)
+                          .setReferenceDenoiseLevel(value ?? 0),
+                    ),
+                    const SizedBox(height: 8),
+                    SettingsSwitchTile(
+                      icon: Icons.content_cut,
+                      title: '首尾静音裁剪',
+                      subtitle: '只去除参考音开头和结尾的安静段，保留中间停顿。',
+                      value: settings.referenceTrimSilence,
+                      onChanged: (enabled) => ref
+                          .read(ttsSettingsProvider.notifier)
+                          .setReferenceTrimSilence(enabled),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      initialValue: settings.referenceProcessingOrder,
+                      decoration: const InputDecoration(labelText: '处理顺序'),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'denoise_first',
+                          child: Text('先降噪，再裁剪首尾静音'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'trim_first',
+                          child: Text('先裁剪首尾静音，再降噪'),
+                        ),
+                      ],
+                      onChanged: (value) => ref
+                          .read(ttsSettingsProvider.notifier)
+                          .setReferenceProcessingOrder(value ?? 'denoise_first'),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => ref
+                            .read(ttsSettingsProvider.notifier)
+                            .resetReferenceAudioSettings(),
+                        icon: const Icon(Icons.restart_alt),
+                        label: const Text('恢复默认'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           SettingsSectionCard(
             child: InkWell(

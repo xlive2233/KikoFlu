@@ -84,6 +84,9 @@ final localTtsEngineProvider = Provider<LocalTtsEngine?>((ref) {
       engine = PokkaMiniEngine(
         modelManager: ref.watch(pokkaModelManagerProvider),
         ensureLocalAudio: defaultLocateLocalAudio,
+        referenceDenoiseLevel: settings.referenceDenoiseLevel,
+        referenceTrimSilence: settings.referenceTrimSilence,
+        referenceProcessingOrder: settings.referenceProcessingOrder,
       );
     case LocalTtsBackend.voicebag:
       engine = VoiceBagLocalEngine(

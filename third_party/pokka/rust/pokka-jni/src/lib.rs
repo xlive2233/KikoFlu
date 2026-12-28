@@ -16,7 +16,8 @@ use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use pokka_core::mimi::MimiEncoder;
-use pokka_core::{default_chunk_max_steps, GenParams, PokkaFrontend, PokkaModel};
+use nnnoiseless::DenoiseState;
+use pokka_core::{GenParams, PokkaFrontend, PokkaModel};
 
 /// 全局引擎：模型、文本前端与懒加载的 Mimi 说话人编码器。
 struct Engine {
@@ -110,6 +111,99 @@ fn take_pending_java_exception(env: &mut JNIEnv) -> Option<String> {
 }
 
 /// 把 `frames × 32` 的潜变量序列化为 PKV1：`magic(4) + frames(u32 LE) + floats(u32 LE) + f32 LE`。
+
+/// Reference-only conservative leading/trailing silence trim. Internal clause
+/// pauses are preserved; this helper never runs on the TTS synthesis PCM path.
+fn trim_reference_silence(pcm: &[f32]) -> Vec<f32> {
+    const HOP: usize = 240; // 10 ms @ 24 kHz
+    const THR: f32 = 0.005;
+    if pcm.len() < HOP * 2 {
+        return pcm.to_vec();
+    }
+    let rms: Vec<f32> = pcm
+        .chunks(HOP)
+        .map(|chunk| {
+            let len = chunk.len() as f32;
+            (chunk.iter().map(|x| x * x).sum::<f32>() / len).sqrt()
+        })
+        .collect();
+    let Some(first) = rms.iter().position(|&r| r > THR) else {
+        return pcm.to_vec();
+    };
+    let Some(last) = rms.iter().rposition(|&r| r > THR) else {
+        return pcm.to_vec();
+    };
+    let start = first * HOP;
+    let end = ((last + 1) * HOP).min(pcm.len());
+    pcm[start..end].to_vec()
+}
+
+/// nnnoiseless (BSD-3-Clause, pure-Rust RNNoise port, bundled legal weights)
+/// reference-speech denoise. 24 kHz input is linearly upsampled 2x to the
+/// required 48 kHz/480-sample frame, processed, then downsampled back.
+fn denoise_reference_pcm(input: &[f32], level: i32) -> Vec<f32> {
+    let wet = match level {
+        1 => 0.30,
+        2 => 0.60,
+        3 => 0.90,
+        _ => 0.0,
+    };
+    if wet <= 0.0 || input.is_empty() {
+        return input.to_vec();
+    }
+
+    let mut up: Vec<f32> = Vec::with_capacity(input.len() * 2);
+    for (i, &x) in input.iter().enumerate() {
+        up.push(x);
+        let next = input.get(i + 1).copied().unwrap_or(x);
+        up.push((x + next) * 0.5);
+    }
+
+    let mut state = DenoiseState::new();
+    let mut processed: Vec<f32> = Vec::with_capacity(up.len());
+    for frame in up.chunks(DenoiseState::FRAME_SIZE) {
+        let mut in_frame = [0.0f32; DenoiseState::FRAME_SIZE];
+        in_frame[..frame.len()].copy_from_slice(frame);
+        let scaled: Vec<f32> = in_frame.iter().map(|v| v * 32_768.0).collect();
+        let mut out_frame = [0.0f32; DenoiseState::FRAME_SIZE];
+        state.process_frame(&mut out_frame, &scaled);
+        processed.extend(out_frame.iter().take(frame.len()).map(|v| v / 32_768.0));
+    }
+    let denoised: Vec<f32> = processed.into_iter().step_by(2).collect();
+    input
+        .iter()
+        .zip(denoised)
+        .map(|(dry, denoised)| dry * (1.0 - wet) + denoised * wet)
+        .collect()
+}
+
+/// Apply reference-side denoise/trim before Mimi speaker encoding. Order only
+/// affects reference samples; synthesized TTS chunks are never processed here.
+fn process_reference_pcm(
+    input: &[f32],
+    level: i32,
+    trim: bool,
+    trim_first: bool,
+) -> Vec<f32> {
+    let mut pcm = input.to_vec();
+    if trim_first {
+        if trim {
+            pcm = trim_reference_silence(&pcm);
+        }
+        if level > 0 {
+            pcm = denoise_reference_pcm(&pcm, level);
+        }
+    } else {
+        if level > 0 {
+            pcm = denoise_reference_pcm(&pcm, level);
+        }
+        if trim {
+            pcm = trim_reference_silence(&pcm);
+        }
+    }
+    pcm
+}
+
 fn serialize_voice(frames: usize, latents: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + latents.len() * 4);
     out.extend_from_slice(b"PKV1");
@@ -197,6 +291,9 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeEncodeVo
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     samples: JFloatArray<'local>,
+    denoise_level: jni::sys::jint,
+    trim_reference_silence: jboolean,
+    reference_processing_order: JString<'local>,
 ) -> jbyteArray {
     let len = match env.get_array_length(&samples) {
         Ok(value) => value as usize,
@@ -222,6 +319,16 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeEncodeVo
         throw_error(&mut env, format!("读取参考人声采样失败：{error}"));
         return std::ptr::null_mut();
     }
+    let order: String = match env.get_string(&reference_processing_order) {
+        Ok(value) => value.into(),
+        Err(_) => "denoise_first".to_string(),
+    };
+    let audio = process_reference_pcm(
+        &audio,
+        denoise_level,
+        trim_reference_silence == JNI_TRUE,
+        order == "trim_first",
+    );
 
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
         let engine = current_engine()?;
@@ -303,6 +410,9 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
 
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jlong, String> {
         let engine = current_engine()?;
+        if language_value == "ja" && !engine.frontend.has_ja_dict() {
+            return Err("日语发音词典未就绪，请升级到 Pokka Mini v2 模型".to_string());
+        }
         let (frames, latents) = parse_voice(&voice_data)?;
         let chunks = engine
             .frontend
@@ -312,6 +422,7 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
         } else {
             chunks.into_iter().map(|(text, _)| text).collect()
         };
+        let params = GenParams::default();
         let mut total_steps: usize = 0;
         let mut cancelled = false;
         let mut callback_error: Option<String> = None;
@@ -324,11 +435,6 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
             if tokens.is_empty() {
                 continue;
             }
-            let token_count = tokens.len();
-            // 保守兜底：仅按本段 token 数收紧最大步数（core helper，内部 clamp 32..300）；
-            // 不挂载静音停止监控、不做样本裁剪或提前停流，正常句中停顿与句长不受触发式截断影响。
-            let mut params = GenParams::default();
-            params.max_steps = default_chunk_max_steps(token_count);
             let mut last_error: Option<String> = None;
             let mut segment_cancelled = false;
             let stats = engine.model.stream_until(
@@ -443,5 +549,51 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeRelease<
 ) {
     if let Ok(mut slot) = engine_slot().lock() {
         *slot = None;
+    }
+}
+
+
+#[cfg(test)]
+mod reference_audio_tests {
+    use super::*;
+
+    #[test]
+    fn trims_only_edge_silence_and_keeps_middle_pause() {
+        let mut pcm = vec![0.0f32; 240];
+        pcm.push(0.5);
+        pcm.extend(vec![0.0f32; 240]);
+        pcm.push(-0.5);
+        pcm.extend(vec![0.0f32; 240]);
+
+        let out = trim_reference_silence(&pcm);
+        assert!(out.len() < pcm.len());
+        assert!(out
+            .windows(240)
+            .any(|window| window.iter().all(|sample| *sample == 0.0)));
+    }
+
+    #[test]
+    fn denoise_level_zero_returns_original_samples() {
+        let pcm = vec![0.1f32, -0.2, 0.3, 0.05];
+        assert_eq!(denoise_reference_pcm(&pcm, 0), pcm);
+    }
+
+    #[test]
+    fn denoise_preserves_length_and_finite_output() {
+        let pcm = (0..480).map(|i| (i as f32 * 0.01).sin()).collect::<Vec<_>>();
+        let out = denoise_reference_pcm(&pcm, 2);
+        assert_eq!(out.len(), pcm.len());
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn reference_processing_order_produces_finite_output() {
+        let pcm = (0..480).map(|i| (i as f32 * 0.01).cos()).collect::<Vec<_>>();
+        let denoise_first = process_reference_pcm(&pcm, 1, true, false);
+        let trim_first = process_reference_pcm(&pcm, 1, true, true);
+        assert!(!denoise_first.is_empty());
+        assert!(!trim_first.is_empty());
+        assert!(denoise_first.iter().all(|sample| sample.is_finite()));
+        assert!(trim_first.iter().all(|sample| sample.is_finite()));
     }
 }

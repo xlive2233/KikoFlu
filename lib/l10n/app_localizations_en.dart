@@ -3840,4 +3840,24 @@ class SEn extends S {
 
   @override
   String get playlistDisplayFormatList => 'List';
+
+  @override
+  String get referenceAudioTitle =>
+      'Advanced audio processing (reference voice)';
+
+  @override
+  String get referenceAudioDescription =>
+      'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default.';
+
+  @override
+  String get referenceDenoiseLevel => 'Background noise removal';
+
+  @override
+  String get referenceTrimSilence => 'Trim edge silence';
+
+  @override
+  String get referenceProcessingOrder => 'Processing order';
+
+  @override
+  String get referenceReset => 'Restore defaults';
 }

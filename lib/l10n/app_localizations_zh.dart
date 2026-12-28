@@ -3709,6 +3709,25 @@ class SZh extends S {
 
   @override
   String get playlistDisplayFormatList => '列表';
+
+  @override
+  String get referenceAudioTitle => '高级音频处理（参考音）';
+
+  @override
+  String get referenceAudioDescription =>
+      '仅处理克隆音色所用的参考音，不影响合成朗读；默认关闭降噪和首尾静音裁剪。';
+
+  @override
+  String get referenceDenoiseLevel => '底噪消除';
+
+  @override
+  String get referenceTrimSilence => '首尾静音裁剪';
+
+  @override
+  String get referenceProcessingOrder => '处理顺序';
+
+  @override
+  String get referenceReset => '恢复默认';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -7416,4 +7435,23 @@ class SZhHant extends SZh {
 
   @override
   String get playlistDisplayFormatList => '列表';
+
+  @override
+  String get referenceAudioTitle => '進階音訊處理（參考音）';
+
+  @override
+  String get referenceAudioDescription =>
+      '僅處理克隆音色使用的參考音，不影響合成朗讀；預設關閉降噪與首尾靜音裁剪。';
+
+  @override
+  String get referenceDenoiseLevel => '背景噪音消除';
+
+  @override
+  String get referenceTrimSilence => '裁剪首尾靜音';
+
+  @override
+  String get referenceProcessingOrder => '處理順序';
+
+  @override
+  String get referenceReset => '恢復預設';
 }

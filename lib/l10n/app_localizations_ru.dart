@@ -3863,4 +3863,24 @@ class SRu extends S {
 
   @override
   String get playlistDisplayFormatList => 'Список';
+
+  @override
+  String get referenceAudioTitle =>
+      'Расширенная обработка аудио (эталонный голос)';
+
+  @override
+  String get referenceAudioDescription =>
+      'Применяется только к эталонному голосу для клонирования и не влияет на воспроизведение синтеза. Шумоподавление и обрезка тишины по краям выключены по умолчанию.';
+
+  @override
+  String get referenceDenoiseLevel => 'Подавление фонового шума';
+
+  @override
+  String get referenceTrimSilence => 'Обрезать тишину по краям';
+
+  @override
+  String get referenceProcessingOrder => 'Порядок обработки';
+
+  @override
+  String get referenceReset => 'Сбросить настройки';
 }

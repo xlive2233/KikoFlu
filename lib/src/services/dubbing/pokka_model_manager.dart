@@ -1,6 +1,7 @@
 // Pokka Mini 模型管理：首次使用自动下载 zip、解压、校验并落盘，
 // 后续直接复用已校验模型目录；支持多下载源，照顾国内网络可用性。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -25,17 +26,20 @@ class PokkaModelException implements Exception {
 
 /// 模型包常量与下载地址。
 class PokkaModelConfig {
+  /// 目录名保留旧 v1 安装路径，便于同目录原子升级；包名与校验值已是 v2。
   static const String modelDirName = 'pokka-mini-q8';
-  static const String zipFileName = 'pokka-mini-q8.zip';
+  static const String zipFileName = 'pokka_mini_v2.zip';
   static const int expectedModelSize = 151480484;
   static const String expectedModelSha256 =
       'a3f068aac433298ef35342c3772db2a533eccaa56708a12475f5cb92eabb4b38';
+  static const int expectedArchiveSize = 170538463;
+  static const String expectedArchiveSha256 =
+      'df6a9706c4777258cd5bd8a106fec9f5b730c2d69a373d7093cb3150eaaa1385';
 
-  /// 下载源顺序：优先国内可直连的公开镜像，其次项目 Release 资产。
+  /// 下载源顺序：ModelScope 主源，其次公开镜像；旧 Release 的 v1 zip 资产保留不参与下载。
   static const List<String> defaultUrls = <String>[
-    'https://modelscope.cn/models/ziansoft/clonetts-pokka/resolve/4a5f75f1f4d000057871020c028dd86ad4609ce6/pokka_mini_v1.zip',
-    'https://dl.ziansoft.com/models/clonetts/pokka/v1/pokka_mini_v1.zip',
-    'https://github.com/xlive2233/KikoFlu/releases/download/v3.8.2-voiceclone/pokka-mini-q8.zip',
+    'https://modelscope.cn/models/ziansoft/clonetts-pokka/resolve/ad50aa6305d43b98729422e5ebaaf837ed60739e/pokka_mini_v2.zip',
+    'https://dl.ziansoft.com/models/clonetts/pokka/v2/pokka_mini_v2.zip',
   ];
 }
 
@@ -89,14 +93,28 @@ class PokkaModelManager {
     final config = File(p.join(bundle.path, 'config.json'));
     final model = File(p.join(bundle.path, 'model.safetensors'));
     final tokenizer = File(p.join(bundle.path, 'tokenizer-v5.json'));
-    final frontend = File(p.join(bundle.path, 'frontend-pin.json'));
+    final manifest = File(p.join(bundle.path, 'manifest.json'));
+    final jaDict = Directory(p.join(bundle.path, 'ja_dict'));
     if (!await config.exists() ||
         !await model.exists() ||
         !await tokenizer.exists() ||
-        !await frontend.exists()) {
+        !await manifest.exists() ||
+        !await jaDict.exists()) {
       return false;
     }
+    if (await _manifestVersion(bundle) != 'v2') return false;
     return await model.length() == PokkaModelConfig.expectedModelSize;
+  }
+
+  Future<String?> _manifestVersion(Directory bundle) async {
+    try {
+      final file = File(p.join(bundle.path, 'manifest.json'));
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return decoded['version']?.toString();
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<bool> _isBundleReady(Directory bundle) async {
@@ -179,6 +197,13 @@ class PokkaModelManager {
         );
         await _download(url, partPath, onProgress);
         await File(partPath).rename(zipPath);
+        final archiveFile = File(zipPath);
+        final archiveLength = await archiveFile.length();
+        final archiveSha = await _sha256File(archiveFile);
+        if (archiveLength != PokkaModelConfig.expectedArchiveSize ||
+            archiveSha != PokkaModelConfig.expectedArchiveSha256) {
+          throw PokkaModelException('v2 模型压缩包大小或哈希校验失败，已丢弃异常文件');
+        }
         onProgress?.call(0.86, '正在解压语音模型…');
         if (await extractDir.exists()) {
           await extractDir.delete(recursive: true);
