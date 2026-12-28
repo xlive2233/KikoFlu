@@ -14,10 +14,10 @@ class DubbingSettingsScreen extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<DubbingSettingsScreen> createState() =>
-      DubbingSettingsScreenState();
+      _DubbingSettingsScreenState();
 }
 
-class DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
+class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   bool? _modelInstalled;
   bool _modelBusy = false;
   double? _modelProgress;
@@ -42,7 +42,7 @@ class DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   @override
   void dispose() {
     _translSaveTimer?.cancel();
-    flushTranslationSettings();
+    _persistTransl();
     _translBaseUrlController.dispose();
     _translUsernameController.dispose();
     _translPasswordController.dispose();
@@ -142,18 +142,6 @@ class DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     _translSaveTimer?.cancel();
     _translSaveTimer = Timer(const Duration(milliseconds: 450), _persistTransl);
   }
-
-  void setTranslationCredentials({
-    required String baseUrl,
-    required String username,
-    required String password,
-  }) {
-    _translBaseUrlController.text = baseUrl.trim();
-    _translUsernameController.text = username.trim();
-    _translPasswordController.text = password;
-  }
-
-  Future<void> flushTranslationSettings() => _persistTransl();
 
   Future<void> _persistTransl() {
     return _translNotifier.updateConnection(
