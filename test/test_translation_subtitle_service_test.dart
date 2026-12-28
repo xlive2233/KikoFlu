@@ -46,6 +46,15 @@ TranscriptionSubtitleSettings _settings() => const TranscriptionSubtitleSettings
       targetLang: 'zh-cn',
     );
 
+TranscriptionSubtitleSettings _prefixSettings() => TranscriptionSubtitleSettings(
+      enabled: true,
+      baseUrl: 'https://example.test/kikoeta/',
+      username: 'demo-user',
+      password: 'demo-password',
+      sourceLang: 'ja',
+      targetLang: 'zh-cn',
+    );
+
 Map<String, String> _sourceHeaders() => const <String, String>{
       'Authorization': 'Bearer demo-token',
       'Cookie': 'demo-cookie=1',
@@ -96,6 +105,7 @@ void main() {
     expect(subtitle.lines.last.endTime, const Duration(seconds: 8));
 
     expect(client.requests.first.method, 'POST');
+    expect(client.requests.first.uri.toString(), 'http://transl.example:2370/api/v1/jobs');
     expect(client.requests.first.uri.path, '/api/v1/jobs');
     final authHeader = client.requests.first.headers['Authorization']!;
     final decoded = utf8.decode(base64Decode(authHeader.split(' ').last));
@@ -112,6 +122,68 @@ void main() {
     expect(body['flags']['enable_translate'], true);
     expect(body['cache']['work_id'], '42');
     expect(body['cache']['track_paths'], ['Disc/song.mp3']);
+  });
+
+  test('带路径前缀的服务地址保留前缀，提交、轮询与下载 URL 正确', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{'status': 'running'}),
+      _jsonResponse(200, const <String, dynamic>{
+        'status': 'completed',
+        'results': [
+          <String, dynamic>{
+            'status': 'done',
+            'download_urls': ['/kikoeta/api/v1/jobs/job-1/files/0'],
+          },
+        ],
+      }),
+      TranscriptionHttpResponse(
+        statusCode: 200,
+        bodyBytes: Uint8List.fromList(utf8.encode(_srt)),
+      ),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    final subtitle = await service.generate(
+      track: _track(),
+      settings: _prefixSettings(),
+      sourceHeaders: _sourceHeaders(),
+    );
+
+    expect(subtitle, isNotNull);
+    expect(client.requests[0].uri.toString(), 'https://example.test/kikoeta/api/v1/jobs');
+    expect(client.requests[1].uri.toString(), 'https://example.test/kikoeta/api/v1/jobs/job-1');
+    expect(client.requests[2].uri.toString(), 'https://example.test/kikoeta/api/v1/jobs/job-1');
+    expect(client.requests[3].uri.toString(), 'https://example.test/kikoeta/api/v1/jobs/job-1/files/0');
+  });
+
+  test('绝对下载地址原样使用，不拼接服务前缀', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{
+        'status': 'completed',
+        'results': [
+          <String, dynamic>{
+            'status': 'done',
+            'download_urls': ['https://media.example.test/sub.srt'],
+          },
+        ],
+      }),
+      TranscriptionHttpResponse(
+        statusCode: 200,
+        bodyBytes: Uint8List.fromList(utf8.encode(_srt)),
+      ),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    final subtitle = await service.generate(
+      track: _track(),
+      settings: _prefixSettings(),
+      sourceHeaders: _sourceHeaders(),
+    );
+
+    expect(subtitle, isNotNull);
+    expect(client.requests.last.uri.toString(), 'https://media.example.test/sub.srt');
   });
 
   test('服务端失败时静默返回空，不抛异常', () async {

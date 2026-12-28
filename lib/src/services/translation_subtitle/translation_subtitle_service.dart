@@ -248,10 +248,31 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
   }
 
   Uri _resolve(String baseUrl, String path) {
-    if (path.startsWith("http://") || path.startsWith("https://")) {
-      return Uri.parse(path);
+    final pathUri = Uri.parse(path);
+    if (pathUri.isScheme("http") || pathUri.isScheme("https")) {
+      return pathUri;
     }
-    return Uri.parse(baseUrl).resolve(path);
+
+    final base = Uri.parse(baseUrl);
+    if (!path.startsWith("/")) {
+      return base.resolve(path);
+    }
+
+    final basePath = base.path.endsWith("/")
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
+    final joinedPath = basePath.isEmpty || basePath == "/"
+        ? pathUri.path
+        : pathUri.path == basePath || pathUri.path.startsWith("$basePath/")
+            ? pathUri.path
+            : "$basePath${pathUri.path}";
+    final query = pathUri.query.isEmpty ? base.query : pathUri.query;
+    final fragment = pathUri.fragment.isEmpty ? base.fragment : pathUri.fragment;
+    return base.replace(
+      path: joinedPath,
+      query: query.isEmpty ? null : query,
+      fragment: fragment.isEmpty ? null : fragment,
+    );
   }
 }
 
