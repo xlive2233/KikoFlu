@@ -281,18 +281,50 @@ void main() {
             as Map<String, Object?>;
     expect(decoded['referenceDenoiseLevel'], 3);
     expect(decoded['referenceTrimSilence'], isTrue);
-    expect(decoded['referenceProcessingOrder'], 'trim_first');
+    expect(decoded['referenceProcessingOrder'], 'denoise_first');
 
     final fresh = TtsSettingsNotifier(prefs: prefs);
     await pumpLoad();
     expect(fresh.state.referenceDenoiseLevel, 3);
     expect(fresh.state.referenceTrimSilence, isTrue);
-    expect(fresh.state.referenceProcessingOrder, 'trim_first');
+    expect(fresh.state.referenceProcessingOrder, 'denoise_first');
 
     await fresh.resetReferenceAudioSettings();
     expect(fresh.state.referenceDenoiseLevel, 0);
     expect(fresh.state.referenceTrimSilence, isFalse);
     expect(fresh.state.referenceProcessingOrder, 'denoise_first');
+  });
+
+  test('Pokka 语言模式默认 auto，可持久化、重载并恢复默认', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(ttsSettingsProvider.notifier);
+    await pumpLoad();
+
+    expect(container.read(ttsSettingsProvider).pokkaLanguageMode, 'auto');
+    expect(
+      TtsSettings.fromJson(<String, dynamic>{}).pokkaLanguageMode,
+      'auto',
+    );
+    expect(
+      TtsSettings.fromJson(<String, dynamic>{'pokkaLanguageMode': 'fr'})
+          .pokkaLanguageMode,
+      'auto',
+    );
+
+    await notifier.setPokkaLanguageMode('ja');
+    final prefs = await SharedPreferences.getInstance();
+    final decoded =
+        jsonDecode(prefs.getString(TtsSettingsNotifier.preferenceKey)!)
+            as Map<String, Object?>;
+    expect(decoded['pokkaLanguageMode'], 'ja');
+
+    final fresh = TtsSettingsNotifier(prefs: prefs);
+    await pumpLoad();
+    expect(fresh.state.pokkaLanguageMode, 'ja');
+
+    await fresh.resetReferenceAudioSettings();
+    expect(fresh.state.pokkaLanguageMode, 'auto');
   });
 
 }

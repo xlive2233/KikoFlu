@@ -6843,7 +6843,7 @@ abstract class S {
   /// No description provided for @referenceAudioDescription.
   ///
   /// In en, this message translates to:
-  /// **'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default.'**
+  /// **'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default; internal speech pauses are kept.'**
   String get referenceAudioDescription;
 
   /// No description provided for @referenceDenoiseLevel.
@@ -6869,6 +6869,36 @@ abstract class S {
   /// In en, this message translates to:
   /// **'Restore defaults'**
   String get referenceReset;
+
+  /// No description provided for @pokkaLanguageMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Pokka voice language'**
+  String get pokkaLanguageMode;
+
+  /// No description provided for @pokkaLanguageAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic (recommended)'**
+  String get pokkaLanguageAuto;
+
+  /// No description provided for @pokkaLanguageZh.
+  ///
+  /// In en, this message translates to:
+  /// **'Chinese'**
+  String get pokkaLanguageZh;
+
+  /// No description provided for @pokkaLanguageJa.
+  ///
+  /// In en, this message translates to:
+  /// **'Japanese'**
+  String get pokkaLanguageJa;
+
+  /// No description provided for @pokkaLanguageDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language.'**
+  String get pokkaLanguageDescription;
 }
 
 class _SDelegate extends LocalizationsDelegate<S> {

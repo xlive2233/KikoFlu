@@ -1137,9 +1137,14 @@
   "playlistDisplayFormatMasonry": "ウォーターフォール",
   "playlistDisplayFormatList": "リスト",
   "referenceAudioTitle": "参考音向け高度音声処理",
-  "referenceAudioDescription": "クローン音色に使う参考音のみに適用し、合成再生には影響しません。ノイズ除去と端末無音裁剪は既定でオフです。",
+  "referenceAudioDescription": "クローン音色に使う参考音のみに適用し、合成再生には影響しません。ノイズ除去と端末無音裁剪は既定でオフで、話者内部の自然な間は保持します。",
   "referenceDenoiseLevel": "背景ノイズ除去",
   "referenceTrimSilence": "端末の無音を裁剪",
   "referenceProcessingOrder": "処理順序",
-  "referenceReset": "既定値に戻す"
+  "referenceReset": "既定値に戻す",
+  "pokkaLanguageMode": "Pokka 読み上げ言語",
+  "pokkaLanguageAuto": "自動（推奨）",
+  "pokkaLanguageZh": "中国語",
+  "pokkaLanguageJa": "日本語",
+  "pokkaLanguageDescription": "自動は仮名/日本語を判定し、それ以外は中国語を使用します。手動選択で強制できます。"
 }

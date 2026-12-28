@@ -1137,9 +1137,14 @@
   "playlistDisplayFormatMasonry": "瀑布流",
   "playlistDisplayFormatList": "列表",
   "referenceAudioTitle": "進階音訊處理（參考音）",
-  "referenceAudioDescription": "僅處理克隆音色使用的參考音，不影響合成朗讀；預設關閉降噪與首尾靜音裁剪。",
+  "referenceAudioDescription": "僅處理克隆音色使用的參考音，不影響合成朗讀；預設關閉降噪與首尾靜音裁剪，保留中間自然停頓。",
   "referenceDenoiseLevel": "背景噪音消除",
   "referenceTrimSilence": "裁剪首尾靜音",
   "referenceProcessingOrder": "處理順序",
-  "referenceReset": "恢復預設"
+  "referenceReset": "恢復預設",
+  "pokkaLanguageMode": "配音語言（Pokka）",
+  "pokkaLanguageAuto": "自動（推薦）",
+  "pokkaLanguageZh": "中文",
+  "pokkaLanguageJa": "日語",
+  "pokkaLanguageDescription": "自動按字幕文字判斷：含假名/日文則使用日語，否則使用中文；手動選擇可強制覆蓋。"
 }

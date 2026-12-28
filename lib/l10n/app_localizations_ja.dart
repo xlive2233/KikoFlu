@@ -3738,7 +3738,7 @@ class SJa extends S {
 
   @override
   String get referenceAudioDescription =>
-      'クローン音色に使う参考音のみに適用し、合成再生には影響しません。ノイズ除去と端末無音裁剪は既定でオフです。';
+      'クローン音色に使う参考音のみに適用し、合成再生には影響しません。ノイズ除去と端末無音裁剪は既定でオフで、話者内部の自然な間は保持します。';
 
   @override
   String get referenceDenoiseLevel => '背景ノイズ除去';
@@ -3751,4 +3751,20 @@ class SJa extends S {
 
   @override
   String get referenceReset => '既定値に戻す';
+
+  @override
+  String get pokkaLanguageMode => 'Pokka 読み上げ言語';
+
+  @override
+  String get pokkaLanguageAuto => '自動（推奨）';
+
+  @override
+  String get pokkaLanguageZh => '中国語';
+
+  @override
+  String get pokkaLanguageJa => '日本語';
+
+  @override
+  String get pokkaLanguageDescription =>
+      '自動は仮名/日本語を判定し、それ以外は中国語を使用します。手動選択で強制できます。';
 }

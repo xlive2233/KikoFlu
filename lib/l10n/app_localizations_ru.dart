@@ -3870,7 +3870,7 @@ class SRu extends S {
 
   @override
   String get referenceAudioDescription =>
-      'Применяется только к эталонному голосу для клонирования и не влияет на воспроизведение синтеза. Шумоподавление и обрезка тишины по краям выключены по умолчанию.';
+      'Применяется только к эталонному голосу для клонирования и не влияет на воспроизведение синтеза. Шумоподавление и обрезка краёв выключены по умолчанию; естественные паузы сохраняются.';
 
   @override
   String get referenceDenoiseLevel => 'Подавление фонового шума';
@@ -3883,4 +3883,20 @@ class SRu extends S {
 
   @override
   String get referenceReset => 'Сбросить настройки';
+
+  @override
+  String get pokkaLanguageMode => 'Язык озвучки Pokka';
+
+  @override
+  String get pokkaLanguageAuto => 'Автоматически (рекомендуется)';
+
+  @override
+  String get pokkaLanguageZh => 'Китайский';
+
+  @override
+  String get pokkaLanguageJa => 'Японский';
+
+  @override
+  String get pokkaLanguageDescription =>
+      'Автоматически определяет японский по кана, иначе использует китайский; ручной выбор переопределяет авторежим.';
 }

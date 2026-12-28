@@ -3847,7 +3847,7 @@ class SEn extends S {
 
   @override
   String get referenceAudioDescription =>
-      'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default.';
+      'Applies only to the reference voice used for cloning; it does not affect synthesized playback. Denoising and edge silence trimming are off by default; internal speech pauses are kept.';
 
   @override
   String get referenceDenoiseLevel => 'Background noise removal';
@@ -3860,4 +3860,20 @@ class SEn extends S {
 
   @override
   String get referenceReset => 'Restore defaults';
+
+  @override
+  String get pokkaLanguageMode => 'Pokka voice language';
+
+  @override
+  String get pokkaLanguageAuto => 'Automatic (recommended)';
+
+  @override
+  String get pokkaLanguageZh => 'Chinese';
+
+  @override
+  String get pokkaLanguageJa => 'Japanese';
+
+  @override
+  String get pokkaLanguageDescription =>
+      'Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language.';
 }

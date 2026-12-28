@@ -1137,9 +1137,14 @@
   "playlistDisplayFormatMasonry": "Мозаика",
   "playlistDisplayFormatList": "Список",
   "referenceAudioTitle": "Расширенная обработка аудио (эталонный голос)",
-  "referenceAudioDescription": "Применяется только к эталонному голосу для клонирования и не влияет на воспроизведение синтеза. Шумоподавление и обрезка тишины по краям выключены по умолчанию.",
+  "referenceAudioDescription": "Применяется только к эталонному голосу для клонирования и не влияет на воспроизведение синтеза. Шумоподавление и обрезка краёв выключены по умолчанию; естественные паузы сохраняются.",
   "referenceDenoiseLevel": "Подавление фонового шума",
   "referenceTrimSilence": "Обрезать тишину по краям",
   "referenceProcessingOrder": "Порядок обработки",
-  "referenceReset": "Сбросить настройки"
+  "referenceReset": "Сбросить настройки",
+  "pokkaLanguageMode": "Язык озвучки Pokka",
+  "pokkaLanguageAuto": "Автоматически (рекомендуется)",
+  "pokkaLanguageZh": "Китайский",
+  "pokkaLanguageJa": "Японский",
+  "pokkaLanguageDescription": "Автоматически определяет японский по кана, иначе использует китайский; ручной выбор переопределяет авторежим."
 }

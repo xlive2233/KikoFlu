@@ -112,8 +112,8 @@ fn take_pending_java_exception(env: &mut JNIEnv) -> Option<String> {
 
 /// 把 `frames × 32` 的潜变量序列化为 PKV1：`magic(4) + frames(u32 LE) + floats(u32 LE) + f32 LE`。
 
-/// Reference-only conservative leading/trailing silence trim. Internal clause
-/// pauses are preserved; this helper never runs on the TTS synthesis PCM path.
+/// Reference-only conservative leading/trailing silence trim. Internal natural
+/// speech pauses are preserved; this helper never runs on the TTS synthesis PCM path.
 fn trim_reference_silence(pcm: &[f32]) -> Vec<f32> {
     const HOP: usize = 240; // 10 ms @ 24 kHz
     const THR: f32 = 0.005;
@@ -141,14 +141,21 @@ fn trim_reference_silence(pcm: &[f32]) -> Vec<f32> {
 /// nnnoiseless (BSD-3-Clause, pure-Rust RNNoise port, bundled legal weights)
 /// reference-speech denoise. 24 kHz input is linearly upsampled 2x to the
 /// required 48 kHz/480-sample frame, processed, then downsampled back.
+fn reference_denoise_passes(level: i32) -> usize {
+    match level {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        _ => 0,
+    }
+}
+
+/// Reference-only RNNoise cascade: 0 off, 1 light, 2 standard, 3 strong.
+/// The 24 kHz reference is upsampled once to 48 kHz, processed by 1/2/3
+/// independent passes, then downsampled back to 24 kHz. No dry/wet blend.
 fn denoise_reference_pcm(input: &[f32], level: i32) -> Vec<f32> {
-    let wet = match level {
-        1 => 0.30,
-        2 => 0.60,
-        3 => 0.90,
-        _ => 0.0,
-    };
-    if wet <= 0.0 || input.is_empty() {
+    let passes = reference_denoise_passes(level);
+    if passes == 0 || input.is_empty() {
         return input.to_vec();
     }
 
@@ -159,47 +166,32 @@ fn denoise_reference_pcm(input: &[f32], level: i32) -> Vec<f32> {
         up.push((x + next) * 0.5);
     }
 
-    let mut state = DenoiseState::new();
-    let mut processed: Vec<f32> = Vec::with_capacity(up.len());
-    for frame in up.chunks(DenoiseState::FRAME_SIZE) {
-        let mut in_frame = [0.0f32; DenoiseState::FRAME_SIZE];
-        in_frame[..frame.len()].copy_from_slice(frame);
-        let scaled: Vec<f32> = in_frame.iter().map(|v| v * 32_768.0).collect();
-        let mut out_frame = [0.0f32; DenoiseState::FRAME_SIZE];
-        state.process_frame(&mut out_frame, &scaled);
-        processed.extend(out_frame.iter().take(frame.len()).map(|v| v / 32_768.0));
+    for _ in 0..passes {
+        let mut state = DenoiseState::new();
+        let mut processed: Vec<f32> = Vec::with_capacity(up.len());
+        for frame in up.chunks(DenoiseState::FRAME_SIZE) {
+            let mut in_frame = [0.0f32; DenoiseState::FRAME_SIZE];
+            in_frame[..frame.len()].copy_from_slice(frame);
+            let scaled: Vec<f32> = in_frame.iter().map(|v| v * 32_768.0).collect();
+            let mut out_frame = [0.0f32; DenoiseState::FRAME_SIZE];
+            state.process_frame(&mut out_frame, &scaled);
+            processed.extend(out_frame.iter().take(frame.len()).map(|v| v / 32_768.0));
+        }
+        up = processed;
     }
-    let denoised: Vec<f32> = processed.into_iter().step_by(2).collect();
-    input
-        .iter()
-        .zip(denoised)
-        .map(|(dry, denoised)| dry * (1.0 - wet) + denoised * wet)
-        .collect()
+
+    up.into_iter().step_by(2).collect()
 }
 
 /// Apply reference-side denoise/trim before Mimi speaker encoding. Order only
 /// affects reference samples; synthesized TTS chunks are never processed here.
-fn process_reference_pcm(
-    input: &[f32],
-    level: i32,
-    trim: bool,
-    trim_first: bool,
-) -> Vec<f32> {
+fn process_reference_pcm(input: &[f32], level: i32, trim: bool) -> Vec<f32> {
     let mut pcm = input.to_vec();
-    if trim_first {
-        if trim {
-            pcm = trim_reference_silence(&pcm);
-        }
-        if level > 0 {
-            pcm = denoise_reference_pcm(&pcm, level);
-        }
-    } else {
-        if level > 0 {
-            pcm = denoise_reference_pcm(&pcm, level);
-        }
-        if trim {
-            pcm = trim_reference_silence(&pcm);
-        }
+    if level > 0 {
+        pcm = denoise_reference_pcm(&pcm, level);
+    }
+    if trim {
+        pcm = trim_reference_silence(&pcm);
     }
     pcm
 }
@@ -293,7 +285,7 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeEncodeVo
     samples: JFloatArray<'local>,
     denoise_level: jni::sys::jint,
     trim_reference_silence: jboolean,
-    reference_processing_order: JString<'local>,
+    _reference_processing_order: JString<'local>,
 ) -> jbyteArray {
     let len = match env.get_array_length(&samples) {
         Ok(value) => value as usize,
@@ -319,15 +311,10 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeEncodeVo
         throw_error(&mut env, format!("读取参考人声采样失败：{error}"));
         return std::ptr::null_mut();
     }
-    let order: String = match env.get_string(&reference_processing_order) {
-        Ok(value) => value.into(),
-        Err(_) => "denoise_first".to_string(),
-    };
     let audio = process_reference_pcm(
         &audio,
         denoise_level,
         trim_reference_silence == JNI_TRUE,
-        order == "trim_first",
     );
 
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
@@ -558,7 +545,7 @@ mod reference_audio_tests {
     use super::*;
 
     #[test]
-    fn trims_only_edge_silence_and_keeps_middle_pause() {
+    fn keeps_middle_pause_and_trims_only_edges() {
         let mut pcm = vec![0.0f32; 240];
         pcm.push(0.5);
         pcm.extend(vec![0.0f32; 240]);
@@ -570,6 +557,34 @@ mod reference_audio_tests {
         assert!(out
             .windows(240)
             .any(|window| window.iter().all(|sample| *sample == 0.0)));
+    }
+
+    #[test]
+    fn all_silence_and_short_reference_are_safe() {
+        let silent = vec![0.0f32; 720];
+        let out = trim_reference_silence(&silent);
+        assert_eq!(out.len(), silent.len());
+        assert!(out.iter().all(|sample| sample.is_finite()));
+
+        let short = vec![0.1f32; 120];
+        let out = trim_reference_silence(&short);
+        assert_eq!(out.len(), short.len());
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn reference_denoise_uses_cascade_passes_and_preserves_pcm_shape() {
+        assert_eq!(reference_denoise_passes(0), 0);
+        assert_eq!(reference_denoise_passes(1), 1);
+        assert_eq!(reference_denoise_passes(2), 2);
+        assert_eq!(reference_denoise_passes(3), 3);
+
+        let pcm = (0..480).map(|i| (i as f32 * 0.01).sin()).collect::<Vec<_>>();
+        for level in [1, 2, 3] {
+            let out = denoise_reference_pcm(&pcm, level);
+            assert_eq!(out.len(), pcm.len());
+            assert!(out.iter().all(|sample| sample.is_finite()));
+        }
     }
 
     #[test]
@@ -587,13 +602,10 @@ mod reference_audio_tests {
     }
 
     #[test]
-    fn reference_processing_order_produces_finite_output() {
+    fn reference_processing_produces_finite_output() {
         let pcm = (0..480).map(|i| (i as f32 * 0.01).cos()).collect::<Vec<_>>();
-        let denoise_first = process_reference_pcm(&pcm, 1, true, false);
-        let trim_first = process_reference_pcm(&pcm, 1, true, true);
-        assert!(!denoise_first.is_empty());
-        assert!(!trim_first.is_empty());
-        assert!(denoise_first.iter().all(|sample| sample.is_finite()));
-        assert!(trim_first.iter().all(|sample| sample.is_finite()));
+        let out = process_reference_pcm(&pcm, 1, true);
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|sample| sample.is_finite()));
     }
 }

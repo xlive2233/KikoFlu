@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/audio_source_identity.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/dubbing_controller.dart';
+import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/dubbing_player.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/local_voice_cache.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/pokka_model_manager.dart';
@@ -56,6 +57,25 @@ void main() {
     expect(controller.detectPokkaLanguage('カラオケ'), 'ja');
     expect(controller.detectPokkaLanguage('你好，世界'), 'zh');
     expect(controller.detectPokkaLanguage('机器人 clone voice'), 'zh');
+  });
+
+  test('手动 Pokka 语言覆盖强制 zh/ja，auto 沿用文本检测', () {
+    final auto = DubbingController(player: _FakePlayer());
+    expect(auto.resolvePokkaLanguage('お願いします'), 'ja');
+    expect(auto.resolvePokkaLanguage('你好，世界'), 'zh');
+    expect(auto.resolvePokkaLanguage('机器人 clone voice'), 'zh');
+
+    final zhController = DubbingController(
+      player: _FakePlayer(),
+      initialSettings: const TtsSettings(pokkaLanguageMode: 'zh'),
+    );
+    expect(zhController.resolvePokkaLanguage('お願いします'), 'zh');
+
+    final jaController = DubbingController(
+      player: _FakePlayer(),
+      initialSettings: const TtsSettings(pokkaLanguageMode: 'ja'),
+    );
+    expect(jaController.resolvePokkaLanguage('你好，世界'), 'ja');
   });
 
   test('v2 模型常量使用压缩包大小、v2 哈希与镜像源', () {

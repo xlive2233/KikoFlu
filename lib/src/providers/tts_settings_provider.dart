@@ -42,6 +42,9 @@ class TtsSettings {
   /// 参考音处理顺序：`denoise_first` 先降噪后裁剪，`trim_first` 反之。
   final String referenceProcessingOrder;
 
+  /// Pokka 配音语言覆盖：`auto` 按文本检测，`zh`/`ja` 强制指定。
+  final String pokkaLanguageMode;
+
   const TtsSettings({
     this.dubbingEnabled = false,
     this.activeProviderId = 'fish-default',
@@ -57,6 +60,7 @@ class TtsSettings {
     this.referenceDenoiseLevel = 0,
     this.referenceTrimSilence = false,
     this.referenceProcessingOrder = 'denoise_first',
+    this.pokkaLanguageMode = 'auto',
   });
 
   /// 默认直连 Fish Audio 的 provider。
@@ -104,6 +108,7 @@ class TtsSettings {
     int? referenceDenoiseLevel,
     bool? referenceTrimSilence,
     String? referenceProcessingOrder,
+    String? pokkaLanguageMode,
   }) {
     return TtsSettings(
       dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
@@ -123,6 +128,7 @@ class TtsSettings {
       referenceTrimSilence: referenceTrimSilence ?? this.referenceTrimSilence,
       referenceProcessingOrder:
           referenceProcessingOrder ?? this.referenceProcessingOrder,
+      pokkaLanguageMode: pokkaLanguageMode ?? this.pokkaLanguageMode,
     );
   }
 
@@ -142,6 +148,7 @@ class TtsSettings {
       'referenceDenoiseLevel': referenceDenoiseLevel,
       'referenceTrimSilence': referenceTrimSilence,
       'referenceProcessingOrder': referenceProcessingOrder,
+      'pokkaLanguageMode': pokkaLanguageMode,
     };
   }
 
@@ -177,11 +184,16 @@ class TtsSettings {
       referenceDenoiseLevel:
           (json['referenceDenoiseLevel'] as num?)?.toInt() ?? 0,
       referenceTrimSilence: json['referenceTrimSilence'] == true,
-      referenceProcessingOrder:
-          json['referenceProcessingOrder']?.toString() ?? 'denoise_first',
+      referenceProcessingOrder: 'denoise_first',
+      pokkaLanguageMode: _normalizePokkaLanguageMode(
+        json['pokkaLanguageMode']?.toString(),
+      ),
     );
   }
 }
+
+String _normalizePokkaLanguageMode(String? mode) =>
+    mode == 'zh' || mode == 'ja' ? mode! : 'auto';
 
 class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
   static const String preferenceKey = 'tts_settings_v1';
@@ -302,18 +314,22 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
       _persist(state.copyWith(referenceTrimSilence: enabled));
 
   Future<void> setReferenceProcessingOrder(String order) => _persist(
+        state.copyWith(referenceProcessingOrder: 'denoise_first'),
+      );
+
+  Future<void> setPokkaLanguageMode(String mode) => _persist(
         state.copyWith(
-          referenceProcessingOrder:
-              order == 'trim_first' ? 'trim_first' : 'denoise_first',
+          pokkaLanguageMode: _normalizePokkaLanguageMode(mode),
         ),
       );
 
-  /// 一键恢复参考音高级音频处理的安全默认值并立即生效。
+  /// 一键恢复参考音高级音频处理与 Pokka 语言覆盖的安全默认值并立即生效。
   Future<void> resetReferenceAudioSettings() => _persist(
         state.copyWith(
           referenceDenoiseLevel: 0,
           referenceTrimSilence: false,
           referenceProcessingOrder: 'denoise_first',
+          pokkaLanguageMode: 'auto',
         ),
       );
 }

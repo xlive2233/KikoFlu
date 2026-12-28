@@ -3715,7 +3715,7 @@ class SZh extends S {
 
   @override
   String get referenceAudioDescription =>
-      '仅处理克隆音色所用的参考音，不影响合成朗读；默认关闭降噪和首尾静音裁剪。';
+      '仅处理克隆音色所用的参考音，不影响合成朗读；默认关闭降噪和首尾静音裁剪，保留中间自然停顿。';
 
   @override
   String get referenceDenoiseLevel => '底噪消除';
@@ -3728,6 +3728,22 @@ class SZh extends S {
 
   @override
   String get referenceReset => '恢复默认';
+
+  @override
+  String get pokkaLanguageMode => '配音语言（Pokka）';
+
+  @override
+  String get pokkaLanguageAuto => '自动（推荐）';
+
+  @override
+  String get pokkaLanguageZh => '中文';
+
+  @override
+  String get pokkaLanguageJa => '日语';
+
+  @override
+  String get pokkaLanguageDescription =>
+      '自动按字幕文本判断：含假名/日文则使用日语，否则使用中文；手动选择可强制覆盖。';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -7441,7 +7457,7 @@ class SZhHant extends SZh {
 
   @override
   String get referenceAudioDescription =>
-      '僅處理克隆音色使用的參考音，不影響合成朗讀；預設關閉降噪與首尾靜音裁剪。';
+      '僅處理克隆音色使用的參考音，不影響合成朗讀；預設關閉降噪與首尾靜音裁剪，保留中間自然停頓。';
 
   @override
   String get referenceDenoiseLevel => '背景噪音消除';
@@ -7454,4 +7470,20 @@ class SZhHant extends SZh {
 
   @override
   String get referenceReset => '恢復預設';
+
+  @override
+  String get pokkaLanguageMode => '配音語言（Pokka）';
+
+  @override
+  String get pokkaLanguageAuto => '自動（推薦）';
+
+  @override
+  String get pokkaLanguageZh => '中文';
+
+  @override
+  String get pokkaLanguageJa => '日語';
+
+  @override
+  String get pokkaLanguageDescription =>
+      '自動按字幕文字判斷：含假名/日文則使用日語，否則使用中文；手動選擇可強制覆蓋。';
 }
