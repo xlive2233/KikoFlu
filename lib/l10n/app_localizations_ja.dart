@@ -2890,20 +2890,6 @@ class SJa extends S {
   String get noSubfoldersHere => 'このディレクトリにサブフォルダはありません';
 
   @override
-  String get subtitleImportSubfolderHelper =>
-      'ルートのままならフォルダ全体をインポートします。サブフォルダを参照するか、作品/CD1 のような相対パスを入力してください。';
-
-  @override
-  String get subtitleImportSubfolderManualLabel => '相対パス（任意）';
-
-  @override
-  String get subtitleImportSubfolderManualAction => 'パスを入力';
-
-  @override
-  String get subtitleImportSubfolderInvalid =>
-      '無効なパスです。相対セグメントのみ使用し、.. や絶対パスは使わないでください。';
-
-  @override
   String addedToPlaylist(String name) {
     return '「$name」に追加しました';
   }

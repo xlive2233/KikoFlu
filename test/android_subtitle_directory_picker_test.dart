@@ -25,7 +25,6 @@ void main() {
           'token': 'temporary-token',
           'skippedCount': 4,
           'errorCount': 1,
-          'relativePrefix': ['RJ123456', 'CD1'],
         };
       }
       return null;
@@ -39,7 +38,6 @@ void main() {
     expect(selection.path, '/cache/subtitle_import_1/RJ123456');
     expect(selection.skippedCount, 4);
     expect(selection.errorCount, 1);
-    expect(selection.relativePrefix, ['RJ123456', 'CD1']);
     expect(calls, hasLength(2));
     expect(calls.first.method, 'pickDirectory');
     expect(calls.first.arguments, {
@@ -70,21 +68,5 @@ void main() {
       () => picker.pick(allowedExtensions: const ['lrc']),
       throwsA(isA<PlatformException>()),
     );
-  });
-
-  test('treats a non-list relative prefix as an empty list', () async {
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      channel,
-      (call) async => <String, Object?>{
-        'path': '/cache/subtitle_import_1/RJ123456',
-        'token': 'temporary-token',
-        'relativePrefix': 'RJ123456/CD1',
-      },
-    );
-
-    final selection = await picker.pick(allowedExtensions: const ['lrc']);
-
-    expect(selection, isNotNull);
-    expect(selection!.relativePrefix, isEmpty);
   });
 }

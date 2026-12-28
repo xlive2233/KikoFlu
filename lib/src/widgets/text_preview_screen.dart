@@ -557,7 +557,7 @@ class _TextPreviewScreenState extends State<TextPreviewScreen> {
         widget.textUrl,
         options: Options(
           responseType: ResponseType.bytes, // 改为获取字节数据
-          receiveTimeout: const Duration(seconds: 30),
+          // 字幕预览读取不设接收超时：慢速网络继续等待，不因超时中断并回退失败页。
           headers: StorageService.serverCookieHeaders,
         ),
       );

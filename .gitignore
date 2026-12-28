@@ -131,3 +131,9 @@ third_party/pokka/rust/target/
 .env.*
 *.pem
 *.key
+
+# 本地构建/回退备份，不入库
+.work-bak/
+
+# 发布产物（APK/sha256），不入库
+release-out/

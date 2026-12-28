@@ -179,6 +179,8 @@ class PokkaTtsEngine(
         synchronized(lock) {
             oldSession = currentSession
             currentSession = null
+            // 当前句到来：立即取消正在运行的预取任务（队列内排队项与已在合成的预取都中止），
+            // 保证当前句合成与首包优先，预取不抢占当前句；旧会话音频不会写入新会话。
             activeTask?.cancelRequested?.set(true)
             speechQueue.clear()
             prefetchQueue.clear()
@@ -227,7 +229,8 @@ class PokkaTtsEngine(
                     )
                 )
                 added++
-                if (added >= 4) break
+                // 预取最多保留 2 段：优先保证当前句不卡顿，避免后台预取挤占合成线程。
+                if (added >= 2) break
             }
             startWorkerLocked()
             lock.notifyAll()
@@ -481,7 +484,9 @@ class PokkaTtsEngine(
         fun cancel() {
             if (cancelled) return
             cancelled = true
-            events.offer(PlaybackEvent.End)
+            // 取消时清空事件队列中的旧尾音片段，旧会话残留 PCM 不得写入新会话播放器；
+            // 再 flush/清空 AudioTrack，避免旧尾音被新会话回放。
+            events.clear()
             val current = track
             if (current != null) {
                 try {

@@ -321,7 +321,7 @@ class LyricController extends StateNotifier<LyricState> {
           lyricUrl,
           options: Options(
             responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(seconds: 30),
+            // 字幕读取不设接收超时：网络较慢时继续保持加载态等待，不因超时弹出失败。
             headers: StorageService.serverCookieHeaders,
           ),
         );
@@ -980,7 +980,7 @@ class LyricController extends StateNotifier<LyricState> {
           lyricUrl,
           options: Options(
             responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(seconds: 30),
+            // 字幕读取不设接收超时：网络较慢时继续保持加载态等待，不因超时弹出失败。
             headers: StorageService.serverCookieHeaders,
           ),
         );

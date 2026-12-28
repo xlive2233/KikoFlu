@@ -11,7 +11,7 @@ Map<String, dynamic> _folder(String name, String path) {
 Widget _testApp({
   required SubtitleLibraryFolderLoader folderLoader,
   String? excludePath,
-  ValueChanged<SubtitleFolderBrowserSelection?>? onSelected,
+  ValueChanged<String?>? onSelected,
 }) {
   return MaterialApp(
     locale: const Locale('en'),
@@ -23,7 +23,7 @@ Widget _testApp({
           return Center(
             child: ElevatedButton(
               onPressed: () async {
-                final selected = await showDialog<SubtitleFolderBrowserSelection>(
+                final selected = await showDialog<String>(
                   context: context,
                   builder: (context) => SubtitleLibraryFolderBrowserDialog(
                     rootPath: '/root',
@@ -48,12 +48,12 @@ void main() {
       (tester) async {
     const parsedPath = '/root/${SubtitleLibraryService.parsedFolderName}';
     final calls = <String>[];
-    SubtitleFolderBrowserSelection? selected;
+    String? selectedPath;
 
     await tester.pumpWidget(
       _testApp(
         excludePath: '/root/excluded',
-        onSelected: (result) => selected = result,
+        onSelected: (path) => selectedPath = path,
         folderLoader: (path) async {
           calls.add(path);
           if (path == '/root') {
@@ -88,52 +88,7 @@ void main() {
     await tester.tap(find.byType(ElevatedButton).last);
     await tester.pumpAndSettle();
 
-    expect(selected?.path, parsedPath);
-    expect(selected?.relative, _deriveExpectedRelative(parsedPath));
-  });
-
-  testWidgets('carries the external relative prefix through folder navigation',
-      (tester) async {
-    final calls = <String>[];
-    SubtitleFolderBrowserSelection? selected;
-
-    await tester.pumpWidget(
-      _testApp(
-        onSelected: (result) => selected = result,
-        folderLoader: (path) async {
-          calls.add(path);
-          if (path == '/root') {
-            return [
-              {
-                'name': 'Alpha',
-                'path': '/root/Alpha',
-                'relative': ['Alpha'],
-              },
-            ];
-          }
-          return [
-            {
-              'name': 'Beta',
-              'path': '/root/Alpha/Beta',
-              'relative': ['Alpha', 'Beta'],
-            },
-          ];
-        },
-      ),
-    );
-
-    await tester.tap(find.text('Open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Alpha'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Beta'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(ElevatedButton).last);
-    await tester.pumpAndSettle();
-
-    expect(calls, ['/root', '/root/Alpha', '/root/Alpha/Beta']);
-    expect(selected?.path, '/root/Alpha/Beta');
-    expect(selected?.relative, ['Alpha', 'Beta']);
+    expect(selectedPath, parsedPath);
   });
 
   testWidgets('shows an empty state when loader returns no folders',
@@ -149,24 +104,4 @@ void main() {
 
     expect(find.text('No subfolders in this directory'), findsOneWidget);
   });
-
-  test('parseExternalRelativePath accepts relative segments and rejects escape',
-      () {
-    expect(
-      parseExternalRelativePath('Work/CD1'),
-      ['Work', 'CD1'],
-    );
-    expect(
-      parseExternalRelativePath(r'Work\CD1'),
-      ['Work', 'CD1'],
-    );
-    expect(parseExternalRelativePath(''), isEmpty);
-    expect(parseExternalRelativePath('..'), isNull);
-    expect(parseExternalRelativePath('Work/../CD1'), isNull);
-    expect(parseExternalRelativePath('/absolute/path'), isNull);
-    expect(parseExternalRelativePath(r'C:\absolute'), isNull);
-  });
 }
-
-List<String> _deriveExpectedRelative(String path) =>
-    path.split('/').where((part) => part.isNotEmpty).skip(1).toList();

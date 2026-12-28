@@ -5298,30 +5298,6 @@ abstract class S {
   /// **'No subfolders in this directory'**
   String get noSubfoldersHere;
 
-  /// No description provided for @subtitleImportSubfolderHelper.
-  ///
-  /// In en, this message translates to:
-  /// **'Stay at the root to import the whole folder, or browse or enter nested relative paths such as Work/CD1.'**
-  String get subtitleImportSubfolderHelper;
-
-  /// No description provided for @subtitleImportSubfolderManualLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Relative path (optional)'**
-  String get subtitleImportSubfolderManualLabel;
-
-  /// No description provided for @subtitleImportSubfolderManualAction.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter path'**
-  String get subtitleImportSubfolderManualAction;
-
-  /// No description provided for @subtitleImportSubfolderInvalid.
-  ///
-  /// In en, this message translates to:
-  /// **'Invalid path: use relative segments only, without \'..\' or an absolute path.'**
-  String get subtitleImportSubfolderInvalid;
-
   /// No description provided for @addedToPlaylist.
   ///
   /// In en, this message translates to:

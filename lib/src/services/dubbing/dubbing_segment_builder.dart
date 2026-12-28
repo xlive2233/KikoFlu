@@ -49,9 +49,13 @@ class DubbingSegment {
 /// 合并阈值参数；默认值面向常见中文短字幕（短句、小间隙），长句始终保持独立。
 class DubbingSegmentParams {
   const DubbingSegmentParams({
+    // 相邻两行允许的间隙上限保持 300ms；情绪/停顿明显（间隙更大）处宁可拆开。
     this.maxGap = const Duration(milliseconds: 300),
-    this.maxDuration = const Duration(seconds: 12),
-    this.maxChars = 80,
+    // 合并段总时长上限收紧到 5 秒：单次合成异常只影响约 2~3 秒画面，
+    // 避免旧的 12 秒阈值让一句合成错误拖垮整段十几秒配音。
+    this.maxDuration = const Duration(seconds: 5),
+    // 合并段字符数上限收紧到 40 字，配合时长上限限制前端切段与单次文本长度。
+    this.maxChars = 40,
     this.maxMergeLineDuration = const Duration(milliseconds: 1500),
   });
 

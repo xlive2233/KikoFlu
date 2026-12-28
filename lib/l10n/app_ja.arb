@@ -960,10 +960,6 @@
   "goToParent": "上の階層へ",
   "moveToTarget": "移動先: {name}",
   "noSubfoldersHere": "このディレクトリにサブフォルダはありません",
-  "subtitleImportSubfolderHelper": "ルートのままならフォルダ全体をインポートします。サブフォルダを参照するか、作品/CD1 のような相対パスを入力してください。",
-  "subtitleImportSubfolderManualLabel": "相対パス（任意）",
-  "subtitleImportSubfolderManualAction": "パスを入力",
-  "subtitleImportSubfolderInvalid": "無効なパスです。相対セグメントのみ使用し、.. や絶対パスは使わないでください。",
 
   "addedToPlaylist": "「{name}」に追加しました",
   "removedFromPlaylist": "「{name}」から削除しました",

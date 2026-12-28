@@ -13,12 +13,6 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 
-/// 字幕目录选择器（Android SAF）。
-///
-/// 性能改动：旧实现会把选中目录整棵树复制到 cache 目录，Dart 侧再二次复制进字幕库，
-/// 造成双重复制。新实现只把整棵树下字幕文件的清单（URI、相对路径、显示名、大小、
-/// 跳过/错误计数）返回给 Dart；物理文件仍按需由 Dart 经内容解析器读取。缓存目录仅用于
-/// 承载 SAF 授权期间的临时本地路径，不再落地非字幕文件与整棵目录骨架。
 class SubtitleDirectoryPicker(
     private val activity: Activity,
     messenger: BinaryMessenger
@@ -34,18 +28,14 @@ class SubtitleDirectoryPicker(
         val allowedExtensions: Set<String>
     )
 
-    private data class SubtitleEntry(
-        val documentUri: Uri,
-        val relativePath: String,
-        val displayName: String,
-        val fileSize: Long,
-        val errorCount: Int
+    private data class PendingDirectory(
+        val uri: Uri,
+        val destination: File
     )
 
-    private data class TreeResult(
+    private data class CopyResult(
         val root: File,
         val selectedDirectory: File,
-        val entries: List<SubtitleEntry>,
         val skippedCount: Int,
         val errorCount: Int
     )
@@ -109,20 +99,17 @@ class SubtitleDirectoryPicker(
 
         Thread({
             try {
-                val treeResult = scanTree(treeUri, request.allowedExtensions)
+                val copyResult = copyTreeToCache(treeUri, request.allowedExtensions)
                 val token = UUID.randomUUID().toString()
                 activity.runOnUiThread {
-                    temporaryRoots[token] = treeResult.root
+                    temporaryRoots[token] = copyResult.root
                     pendingRequest = null
                     request.result.success(
                         mapOf(
-                            "path" to treeResult.selectedDirectory.path,
+                            "path" to copyResult.selectedDirectory.path,
                             "token" to token,
-                            "skippedCount" to treeResult.skippedCount,
-                            "errorCount" to treeResult.errorCount,
-                            // 旧版缓存目录下所选目录本身相对根目录为空；多级子目录选择
-                            // 由应用内浏览对话框配合 Dart 侧 prefix 完成，原生不解析子路径。
-                            "relativePrefix" to emptyList<String>()
+                            "skippedCount" to copyResult.skippedCount,
+                            "errorCount" to copyResult.errorCount
                         )
                     )
                 }
@@ -132,7 +119,7 @@ class SubtitleDirectoryPicker(
                     request.result.error("directory_read_failed", error.message, null)
                 }
             }
-        }, "subtitle-directory-scan").start()
+        }, "subtitle-directory-copy").start()
 
         return true
     }
@@ -162,11 +149,10 @@ class SubtitleDirectoryPicker(
         }, "subtitle-directory-cleanup").start()
     }
 
-    /// 只遍历 SAF 目录树并收集字幕文件清单；不再把整棵树复制到本地缓存。
-    private fun scanTree(
+    private fun copyTreeToCache(
         treeUri: Uri,
         allowedExtensions: Set<String>
-    ): TreeResult {
+    ): CopyResult {
         val tempRoot = File(activity.cacheDir, "$TEMP_DIRECTORY_PREFIX${UUID.randomUUID()}")
         if (!tempRoot.mkdirs()) {
             throw IOException("Unable to create the subtitle import cache directory.")
@@ -185,16 +171,14 @@ class SubtitleDirectoryPicker(
 
             var skippedCount = 0
             var errorCount = 0
-            val entries = mutableListOf<SubtitleEntry>()
-            // 队列项：当前文档 URI、相对所选根目录的相对路径（目录层级，不含文件名）。
-            val pendingDirectories = ArrayDeque<Pair<Uri, String>>()
-            pendingDirectories.add(Pair(rootDocumentUri, ""))
+            val pendingDirectories = ArrayDeque<PendingDirectory>()
+            pendingDirectories.add(PendingDirectory(rootDocumentUri, selectedDirectory))
 
             while (pendingDirectories.isNotEmpty()) {
-                val (directoryUri, parentRelative) = pendingDirectories.removeFirst()
-                val documentId = DocumentsContract.getDocumentId(directoryUri)
+                val pendingDirectory = pendingDirectories.removeFirst()
+                val documentId = DocumentsContract.getDocumentId(pendingDirectory.uri)
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    directoryUri,
+                    pendingDirectory.uri,
                     documentId
                 )
 
@@ -203,8 +187,7 @@ class SubtitleDirectoryPicker(
                     arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE,
-                        DocumentsContract.Document.COLUMN_SIZE
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
                     ),
                     null,
                     null,
@@ -219,26 +202,26 @@ class SubtitleDirectoryPicker(
                     val mimeTypeColumn = cursor.getColumnIndexOrThrow(
                         DocumentsContract.Document.COLUMN_MIME_TYPE
                     )
-                    val sizeColumn = cursor.getColumnIndexOrThrow(
-                        DocumentsContract.Document.COLUMN_SIZE
-                    )
 
                     while (cursor.moveToNext()) {
                         val childId = cursor.getString(idColumn)
                         val childName = cursor.getString(nameColumn) ?: childId.substringAfterLast('/')
                         val mimeType = cursor.getString(mimeTypeColumn)
                         val childUri = DocumentsContract.buildDocumentUriUsingTree(
-                            directoryUri,
+                            pendingDirectory.uri,
+                            childId
+                        )
+                        val destination = availableDestination(
+                            pendingDirectory.destination,
+                            childName,
                             childId
                         )
 
                         if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            val childRelative = if (parentRelative.isEmpty()) {
-                                sanitizeName(childName)
-                            } else {
-                                "$parentRelative/${sanitizeName(childName)}"
+                            if (!destination.exists() && !destination.mkdirs()) {
+                                throw IOException("Unable to create directory: $childName")
                             }
-                            pendingDirectories.add(Pair(childUri, childRelative))
+                            pendingDirectories.add(PendingDirectory(childUri, destination))
                             continue
                         }
 
@@ -249,22 +232,6 @@ class SubtitleDirectoryPicker(
                             continue
                         }
 
-                        val relativePath = if (parentRelative.isEmpty()) {
-                            sanitizeName(childName)
-                        } else {
-                            "$parentRelative/${sanitizeName(childName)}"
-                        }
-                        val size = if (sizeColumn >= 0) {
-                            cursor.getLong(sizeColumn).coerceAtLeast(0)
-                        } else {
-                            0L
-                        }
-                        val parentDir = File(selectedDirectory, parentRelative)
-                        if (!parentDir.exists() && !parentDir.mkdirs()) {
-                            errorCount++
-                            continue
-                        }
-                        val destination = availableDestination(parentDir, childName, childId)
                         try {
                             val input = activity.contentResolver.openInputStream(childUri)
                                 ?: throw IOException("Unable to open: $childName")
@@ -276,25 +243,14 @@ class SubtitleDirectoryPicker(
                         } catch (error: Exception) {
                             destination.delete()
                             errorCount++
-                            continue
                         }
-                        entries.add(
-                            SubtitleEntry(
-                                documentUri = childUri,
-                                relativePath = relativePath,
-                                displayName = childName,
-                                fileSize = size,
-                                errorCount = 0
-                            )
-                        )
                     }
                 } ?: throw IOException("Unable to read the selected directory.")
             }
 
-            return TreeResult(
+            return CopyResult(
                 root = tempRoot,
                 selectedDirectory = selectedDirectory,
-                entries = entries,
                 skippedCount = skippedCount,
                 errorCount = errorCount
             )
@@ -325,7 +281,8 @@ class SubtitleDirectoryPicker(
     }
 
     private fun sanitizeName(name: String): String {
-        // SAF 清单路径只参与 Dart 侧相对层级解析；物理名称规范化由 Dart 存储策略完成。
+        // This is a SAF staging copy, not the library. Preserve raw Unicode
+        // and meaningful spaces; Dart applies the platform storage policy.
         val sanitized = name.map { character ->
             if (character == '/' || character == '\u0000') {
                 "%%%04x".format(character.code)
@@ -352,23 +309,23 @@ class SubtitleDirectoryPicker(
         return "$prefix~${stableNameSuffix(name)}${if (extension.isEmpty()) "" else ".$extension"}"
     }
 
+    private fun stableNameSuffix(value: String): String = java.security.MessageDigest
+        .getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .take(6).joinToString("") { "%02x".format(it) }
+
     private fun availableDestination(parent: File, name: String, identity: String): File {
         val safe = sanitizeName(name)
         var candidate = File(parent, safe)
         var counter = 0
         while (candidate.exists()) {
             counter++
-            val extension = safe.substringAfterLast(".", "")
+            val extension = safe.substringAfterLast('.', "")
             val stem = if (extension.isEmpty()) safe else safe.dropLast(extension.length + 1)
             candidate = File(parent, sanitizeName("$stem~${stableNameSuffix(identity)}-$counter" +
                 if (extension.isEmpty()) "" else ".$extension"))
         }
         return candidate
     }
-
-    private fun stableNameSuffix(value: String): String = java.security.MessageDigest
-        .getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        .take(6).joinToString("") { "%02x".format(it) }
 
     fun dispose() {
         channel.setMethodCallHandler(null)

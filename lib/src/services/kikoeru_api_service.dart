@@ -68,8 +68,10 @@ class KikoeruApiService {
             }
           }
 
+          // 连接超时保留（主机不可达时及时放弃）；读取/接收超时取消：
+          // 字幕等慢速响应继续等待，不在拦截器层因接收超时中断请求。
           options.connectTimeout = const Duration(seconds: 15);
-          options.receiveTimeout = const Duration(seconds: 15);
+          options.receiveTimeout = null;
           handler.next(options);
         },
         onError: (error, handler) async {

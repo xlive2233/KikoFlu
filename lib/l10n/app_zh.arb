@@ -954,10 +954,6 @@
   "moveToTarget": "移动到: {name}",
   "@moveToTarget": {"placeholders": {"name": {"type": "String"}}},
   "noSubfoldersHere": "此目录下没有子文件夹",
-  "subtitleImportSubfolderHelper": "停留在根目录可导入整个文件夹；也可浏览或输入多级相对路径，如 作品/CD1。",
-  "subtitleImportSubfolderManualLabel": "相对路径（可选）",
-  "subtitleImportSubfolderManualAction": "输入路径",
-  "subtitleImportSubfolderInvalid": "路径无效：只能使用相对层级，不能包含 .. 或绝对路径。",
 
   "addedToPlaylist": "已添加到播放列表「{name}」",
   "@addedToPlaylist": {"placeholders": {"name": {"type": "String"}}},

@@ -9,7 +9,6 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'subtitle_database.dart';
 import 'subtitle_legacy_cache.dart';
 import 'subtitle_library_access.dart';
-import 'subtitle_library_import.dart';
 import 'subtitle_library_migrator.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_storage_path_policy.dart';
@@ -406,9 +405,32 @@ class SubtitleLibraryStorage {
     if (stillCurrent != null && !stillCurrent()) {
       throw const SubtitleWriteCancelled();
     }
-    final staged = await stageWriteBytes(parent, fileName, bytes);
-    await commitStagedFiles([staged]);
-    return absolute(staged.relativePath);
+    final relative = await availableName(parent, fileName);
+    await validateAncestors(relative);
+    final wasDirty = await database.getMeta('path_dirty') == '1';
+    await database.setMeta('path_dirty', '1');
+    final staging = await fs.directory(rootPath).createTemp('.kikoflu-write-');
+    final temp = fs.file(fs.path.join(staging.path, 'content'));
+    try {
+      await temp.writeAsBytes(bytes, flush: true);
+      if (stillCurrent != null && !stillCurrent()) {
+        if (!wasDirty) await database.setMeta('path_dirty', '0');
+        throw const SubtitleWriteCancelled();
+      }
+      // No await between final ownership/existence checks and publication.
+      final destination = absolute(relative);
+      if (fs.typeSync(destination, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const SubtitleStoragePathException('目标已被占用');
+      }
+      temp.renameSync(destination);
+      await indexFile(relative, displayName: fileName);
+      if (!wasDirty) await database.setMeta('path_dirty', '0');
+      return destination;
+    } finally {
+      if (await temp.exists()) await temp.delete();
+      await staging.delete();
+    }
   });
 
   Future<void> indexFile(String relative, {String? displayName}) async {
@@ -426,90 +448,34 @@ class SubtitleLibraryStorage {
     );
   }
 
-  /// 复制一个来源字幕文件到库内最终目录，返回待提交索引记录。
-  ///
-  /// 与旧版 [copyFile] 的区别：
-  /// - 不再为每个文件单独创建临时 staging 目录；先写入目标所在目录的临时文件，
-  ///   原子 rename 到最终路径；
-  /// - 不在此处写数据库索引，索引由 [commitStagedFiles] 批量提交；
-  /// - 目标冲突名在解析阶段通过 [availableName] 一次性确定。
-  Future<StagedImportFile> stageCopy(
-    File source,
-    String parent, {
-    String? name,
-    String? identity,
-  }) async {
+  Future<String> copyFile(File source, String parent, {String? name}) async {
     final relative = await availableName(
       parent,
       name ?? fs.path.basename(source.path),
-      identity: identity ?? source.path,
+      identity: source.path,
     );
     await validateAncestors(relative);
-    final destination = absolute(relative);
-    await fs.file(destination).parent.create(recursive: true);
-    await source.copy(destination);
-    return await _recordFor(
-      relative,
-      displayName: name ?? fs.path.basename(source.path),
-    );
-  }
-
-  /// 把字幕字节写入库内最终目录，返回待提交索引记录。
-  Future<StagedImportFile> stageWriteBytes(
-    String parent,
-    String fileName,
-    List<int> bytes,
-  ) async {
-    final relative = await availableName(parent, fileName);
-    await validateAncestors(relative);
-    final destination = absolute(relative);
-    await fs.file(destination).parent.create(recursive: true);
-    await fs.file(destination).writeAsBytes(bytes, flush: true);
-    return await _recordFor(relative, displayName: fileName);
-  }
-
-  /// 批量提交待导入文件的数据库索引，单次事务内逐条忽略冲突插入。
-  Future<void> commitStagedFiles(List<StagedImportFile> staged) async {
-    if (staged.isEmpty) return;
-    final db = await database.database;
-    await db.transaction((txn) async {
-      for (final record in staged) {
-        await txn.insert(
-          'subtitle_files',
-          SubtitleFileRecord(
-            fileName: record.displayName,
-            relativePath: record.relativePath,
-            category: record.relativePath.contains('/')
-                ? record.relativePath.split('/').first
-                : '',
-            workId: SubtitleDatabase.workId(record.relativePath),
-            fileSize: record.fileSize,
-            modifiedAt: record.modifiedAt,
-          ).toMap(),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+    final staging = await fs.directory(rootPath).createTemp('.kikoflu-copy-');
+    final wasDirty = await database.getMeta('path_dirty') == '1';
+    await database.setMeta('path_dirty', '1');
+    final temp = fs.file(fs.path.join(staging.path, 'content'));
+    try {
+      await source.copy(temp.path);
+      if (await fs.type(absolute(relative), followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const SubtitleStoragePathException('目标已被占用');
       }
-    });
-  }
-
-  Future<StagedImportFile> _recordFor(
-    String relative, {
-    required String displayName,
-  }) async {
-    final stat = await fs.file(absolute(relative)).stat();
-    return StagedImportFile(
-      relativePath: relative,
-      displayName: displayName,
-      fileSize: stat.size,
-      modifiedAt: stat.modified.toIso8601String(),
-    );
-  }
-
-  /// 兼容旧调用：复制来源文件并直接写入索引（单文件导入路径使用）。
-  Future<String> copyFile(File source, String parent, {String? name}) async {
-    final staged = await stageCopy(source, parent, name: name);
-    await commitStagedFiles([staged]);
-    return staged.relativePath;
+      await temp.rename(absolute(relative));
+      await indexFile(
+        relative,
+        displayName: name ?? fs.path.basename(source.path),
+      );
+      if (!wasDirty) await database.setMeta('path_dirty', '0');
+      return relative;
+    } finally {
+      if (await temp.exists()) await temp.delete();
+      await staging.delete();
+    }
   }
 
   /// Keep existing names literal. An old database or picker may use a

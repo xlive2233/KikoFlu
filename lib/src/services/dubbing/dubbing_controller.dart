@@ -978,6 +978,9 @@ class DubbingController extends StateNotifier<DubbingState> {
   void _onLocalEvent(LocalUtteranceEvent event) {
     if (_disposed || !_useLocal || !_localSessionActive || !_isEnabled) return;
     if (_localVoice == null) return;
+    // 回调必须属于当前本地会话令牌；seek/切歌/停止后旧令牌的延迟回调直接丢弃，
+    // 不回填旧段落、不提前触发下一段的完成状态。
+    if (!_isLocalTokenValid(_localSessionToken)) return;
     if (event is LocalUtteranceStarted) {
       if (event.utteranceId == _activeSegmentId &&
           state.status == DubbingStatus.synthesizing) {
@@ -1017,6 +1020,9 @@ class DubbingController extends StateNotifier<DubbingState> {
 
   void _handleLocalSeek() {
     _cancelSeekTimer();
+    // seek 先递增本地会话令牌：旧 utteranceId 的原生回调即使晚到也会被令牌校验拒绝，
+    // 不会回填旧段落或提前触发 onUtteranceDone；随后停止播放并清空原生队列。
+    _localSessionToken++;
     _stopLocalOutput();
     _activeIndex = null;
     if (_localVoice == null) {

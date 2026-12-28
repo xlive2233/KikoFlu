@@ -960,10 +960,6 @@
   "goToParent": "返回上級",
   "moveToTarget": "移動到: {name}",
   "noSubfoldersHere": "此目錄下沒有子資料夾",
-  "subtitleImportSubfolderHelper": "停留在根目錄可匯入整個資料夾；也可瀏覽或輸入多層相對路徑，如 作品/CD1。",
-  "subtitleImportSubfolderManualLabel": "相對路徑（選填）",
-  "subtitleImportSubfolderManualAction": "輸入路徑",
-  "subtitleImportSubfolderInvalid": "路徑無效：只能使用相對層級，不能包含 .. 或絕對路徑。",
 
   "addedToPlaylist": "已新增到播放清單「{name}」",
   "removedFromPlaylist": "已從播放清單「{name}」中移除",

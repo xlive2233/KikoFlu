@@ -122,4 +122,11 @@ void main() {
     final segments = builder.build(const [], (i) => null);
     expect(segments, isEmpty);
   });
+
+  test("默认合并阈值收紧：总时长 5 秒、字数 40，间隙保持 300ms", () {
+    const params = DubbingSegmentParams.defaults;
+    expect(params.maxDuration, const Duration(seconds: 5));
+    expect(params.maxChars, 40);
+    expect(params.maxGap, const Duration(milliseconds: 300));
+  });
 }
