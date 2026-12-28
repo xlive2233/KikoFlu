@@ -3,6 +3,7 @@ package com.meteor.kikoeruflutter
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.PlaybackParams
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
@@ -61,6 +62,8 @@ class PokkaTtsEngine private constructor(
     private var disposed = false
 
     private var currentSession: PlaybackSession? = null
+    @Volatile private var currentVolume: Float = 1f
+    @Volatile private var currentSpeed: Float = 1f
     private var lastVoiceKey: String? = null
     private val prefetchCache = LinkedHashMap<String, FloatArray>(16, 0.75f, true)
     private var prefetchCacheBytes = 0L
@@ -77,6 +80,16 @@ class PokkaTtsEngine private constructor(
             "speak" -> handleSpeak(call, result)
             "stop" -> {
                 stopInternal()
+                result.success(true)
+            }
+            "setVolume" -> {
+                currentVolume = (call.argument<Double>("volume") ?: 1.0).toFloat().coerceIn(0f, 1f)
+                currentSession?.setVolume(currentVolume)
+                result.success(true)
+            }
+            "setPlaybackSpeed" -> {
+                currentSpeed = (call.argument<Double>("speed") ?: 1.0).toFloat().coerceIn(0.25f, 2f)
+                currentSession?.setSpeed(currentSpeed)
                 result.success(true)
             }
             else -> result.notImplemented()
@@ -169,6 +182,10 @@ class PokkaTtsEngine private constructor(
             result.error("bad_args", "缺少本地音色数据", null)
             return
         }
+        val volume = (call.argument<Double>("volume") ?: 1.0).toFloat().coerceIn(0f, 1f)
+        val speed = (call.argument<Double>("speed") ?: 1.0).toFloat().coerceIn(0.25f, 2f)
+        currentVolume = volume
+        currentSpeed = speed
         val rawPrefetch = call.argument<List<*>>("prefetchTexts") ?: emptyList<Any?>()
         val prefetchTexts = rawPrefetch
             .mapNotNull { it as? String }
@@ -196,7 +213,7 @@ class PokkaTtsEngine private constructor(
         }
         oldSession?.cancel()
 
-        val session = PlaybackSession(utteranceId, token)
+        val session = PlaybackSession(utteranceId, token, currentVolume, currentSpeed)
         synchronized(lock) {
             currentSession = session
             // 高优先级：当前句。
@@ -478,6 +495,8 @@ class PokkaTtsEngine private constructor(
     private inner class PlaybackSession(
         val utteranceId: String,
         val token: Long,
+        private var sessionVolume: Float,
+        private var sessionSpeed: Float,
     ) {
         private val events = LinkedBlockingQueue<PlaybackEvent>()
         @Volatile
@@ -503,6 +522,18 @@ class PokkaTtsEngine private constructor(
 
         fun fail(message: String) {
             if (!cancelled) events.offer(PlaybackEvent.Fail(message))
+        }
+
+        fun setVolume(volume: Float) {
+            sessionVolume = volume.coerceIn(0f, 1f)
+            try { track?.setVolume(sessionVolume) } catch (_: Throwable) {}
+        }
+
+        fun setSpeed(speed: Float) {
+            sessionSpeed = speed.coerceIn(0.25f, 2f)
+            try {
+                track?.playbackParams = PlaybackParams().setSpeed(sessionSpeed).setPitch(1f)
+            } catch (_: Throwable) {}
         }
 
         fun cancel() {
@@ -623,6 +654,10 @@ class PokkaTtsEngine private constructor(
                     return false
                 }
                 track = created
+                try {
+                    created.setVolume(sessionVolume)
+                    created.playbackParams = PlaybackParams().setSpeed(sessionSpeed).setPitch(1f)
+                } catch (_: Throwable) {}
                 true
             } catch (error: Throwable) {
                 Log.e(TAG, "创建 AudioTrack 失败", error)

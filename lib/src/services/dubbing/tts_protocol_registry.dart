@@ -2,7 +2,6 @@
 import '../../models/tts_provider.dart';
 import 'custom_http_template_adapter.dart';
 import 'elevenlabs_adapter.dart';
-import 'fish_audio_adapter.dart';
 import 'minimax_adapter.dart';
 import 'openai_speech_adapter.dart';
 import 'tts_protocol_adapter.dart';
@@ -15,7 +14,6 @@ class TtsProtocolRegistry {
       }
     } else {
       _adapters.addAll(<TtsProtocolType, TtsProtocolAdapter>{
-        TtsProtocolType.fishAudio: const FishAudioAdapter(),
         TtsProtocolType.openAiCompatible: const OpenAiCompatSpeechAdapter(),
         TtsProtocolType.elevenLabs: const ElevenLabsAdapter(),
         TtsProtocolType.miniMax: const MiniMaxAdapter(),
@@ -36,7 +34,7 @@ class TtsProtocolRegistry {
 
   /// 协议中文展示名。
   static String labelOf(TtsProtocolType protocol) => switch (protocol) {
-        TtsProtocolType.fishAudio => 'Fish Audio',
+        TtsProtocolType.fishAudio => '旧协议（已停用）',
         TtsProtocolType.openAiCompatible => 'OpenAI 兼容语音',
         TtsProtocolType.elevenLabs => 'ElevenLabs（待实现）',
         TtsProtocolType.miniMax => 'MiniMax（待实现）',
@@ -45,7 +43,7 @@ class TtsProtocolRegistry {
 
   /// 协议中文说明（设置页副标题用）。
   static String descriptionOf(TtsProtocolType protocol) => switch (protocol) {
-        TtsProtocolType.fishAudio => 'Fish Audio 原生协议，支持即时音色克隆与参考音色合成',
+        TtsProtocolType.fishAudio => '旧协议配置不再参与合成',
         TtsProtocolType.openAiCompatible =>
           '标准 /audio/speech 接口；默认仅预设音色，配置扩展字段后可克隆',
         TtsProtocolType.elevenLabs => 'ElevenLabs 协议，适配器尚未实现，仅可保存配置',

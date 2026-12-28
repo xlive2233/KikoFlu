@@ -179,6 +179,8 @@ class DubbingController extends StateNotifier<DubbingState> {
   final VoidCallback? restoreOriginalVolume;
 
   TtsSettings? _settings;
+  double _ttsVolume = 1.0;
+  double _ttsSpeed = 1.0;
   String? _remoteVoiceId;
   List<LyricLine> _displayLyrics = const [];
   List<LyricLine>? _translatedLyrics;
@@ -267,6 +269,8 @@ class DubbingController extends StateNotifier<DubbingState> {
     final prevUseLocal = _useLocal;
     final prevBackend = _activeLocalBackend;
     _settings = settings;
+    _ttsVolume = settings.ttsVolume.clamp(0.0, 1.0).toDouble();
+    _localEngine?.setVolume(_ttsVolume);
     if (remoteVoiceId != null) {
       _remoteVoiceId = _normalizeVoiceId(remoteVoiceId);
     }
@@ -341,6 +345,14 @@ class DubbingController extends StateNotifier<DubbingState> {
     }
     _duck();
     _validateAvailability();
+  }
+
+  /// 同步主播放器倍速到 TTS 播放路；当前句不重启、不取消，避免叠句。
+  void setPlaybackSpeed(double speed) {
+    if (_disposed) return;
+    _ttsSpeed = speed.clamp(0.25, 2.0).toDouble();
+    _localEngine?.setPlaybackSpeed(_ttsSpeed);
+    unawaited(_player.setSpeed(_ttsSpeed));
   }
 
   void _restartLocalSession() {
@@ -684,12 +696,6 @@ class DubbingController extends StateNotifier<DubbingState> {
     final engine = _localEngine;
     final settings = _settings;
     if (engine == null || settings == null) return;
-    // ZipVoice 兜底后端当前未内置，直接明确提示并自动关闭；
-    // Pokka Mini 与 VoiceBag 走各自引擎，由 Provider 按后端构造。
-    if (settings.localBackend == LocalTtsBackend.zipVoice) {
-      _failLocal('标准 ZipVoice 兜底后端暂未启用，请改用 Pokka Mini 或 VoiceBag');
-      return;
-    }
     if (!_isLocalTokenValid(token)) return;
     _preparingToken = token;
     try {
@@ -924,6 +930,8 @@ class DubbingController extends StateNotifier<DubbingState> {
         utteranceId: segmentId,
         language: resolvePokkaLanguage(text),
         prefetchTexts: prefetchTexts,
+        volume: _ttsVolume,
+        speed: _ttsSpeed,
       );
     } catch (error) {
       if (_disposed ||
@@ -1393,7 +1401,7 @@ class DubbingController extends StateNotifier<DubbingState> {
         activeText: text,
         segmentId: segmentId,
         reason: DubbingBlockReason.missingApiKey,
-        errorMessage: '配音未配置 Fish Audio API Key',
+        errorMessage: '配音服务未配置可用凭据',
       );
       return;
     }
@@ -1422,11 +1430,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     _prefetchLegacyNext(generation, index, config, voiceId);
   }
 
-  bool _hasCredentials(TtsProviderConfig config) {
-    if (config.protocol != TtsProtocolType.fishAudio) return true;
-    return config.apiKey.trim().isNotEmpty ||
-        config.proxyToken.trim().isNotEmpty;
-  }
+  bool _hasCredentials(TtsProviderConfig config) => true;
 
   void _validateAvailability() {
     if (state.status != DubbingStatus.idle) return;
@@ -1455,7 +1459,7 @@ class DubbingController extends StateNotifier<DubbingState> {
       _restoreDuck();
       state = const DubbingState.idle(
         reason: DubbingBlockReason.missingApiKey,
-        errorMessage: '配音未配置 Fish Audio API Key',
+        errorMessage: '配音服务未配置可用凭据',
       );
       return;
     }
@@ -1605,7 +1609,11 @@ class DubbingController extends StateNotifier<DubbingState> {
   }
 
   Future<void> _playFragment(File file) async {
-    await _player.playFile(file, volume: 1.0);
+    await _player.playFile(
+      file,
+      volume: _ttsVolume,
+      speed: _ttsSpeed,
+    );
   }
 
   void _leaveLegacyLine() {

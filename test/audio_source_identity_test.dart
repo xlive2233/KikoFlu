@@ -11,7 +11,7 @@ void main() {
   test('旧 JSON 无 sourceKey/audioFingerprint 时加载为空串，新字段 round-trip', () {
     const legacyJson = <String, dynamic>{
       'id': 'legacy-1',
-      'providerId': 'fish-default',
+      'providerId': 'remote-1',
       'remoteVoiceId': 'voice-old',
       'name': '旧音色',
       'samplePath': '',
@@ -37,7 +37,7 @@ void main() {
 
     final fresh = TtsVoiceProfile(
       id: 'fresh-1',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'voice-new',
       name: '新音色',
       createdAt: DateTime.fromMillisecondsSinceEpoch(1),
@@ -131,7 +131,7 @@ void main() {
     TtsVoiceProfile profileOf({
       String sourceKey = '',
       String fingerprint = '',
-      String providerId = 'fish-default',
+      String providerId = 'remote-1',
     }) =>
         TtsVoiceProfile(
           id: 'p',

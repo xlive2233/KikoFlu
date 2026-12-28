@@ -230,6 +230,8 @@ class PokkaMiniEngine implements LocalTtsEngine {
     required String utteranceId,
     String language = 'zh',
     List<String> prefetchTexts = const [],
+    double volume = 1.0,
+    double speed = 1.0,
   }) async {
     if (!_engineReady) {
       throw LocalTtsException('本地语音引擎尚未就绪');
@@ -242,6 +244,8 @@ class PokkaMiniEngine implements LocalTtsEngine {
         'voiceKey': voice.voiceKey,
         'utteranceId': utteranceId,
         'prefetchTexts': prefetchTexts,
+        'volume': volume.clamp(0.0, 1.0),
+        'speed': speed.clamp(0.25, 2.0),
       });
     } on PlatformException catch (error) {
       throw LocalTtsException(
@@ -249,6 +253,26 @@ class PokkaMiniEngine implements LocalTtsEngine {
         cause: error,
       );
     }
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'setVolume',
+        <String, Object?>{'volume': volume.clamp(0.0, 1.0)},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'setPlaybackSpeed',
+        <String, Object?>{'speed': speed.clamp(0.25, 2.0)},
+      );
+    } catch (_) {}
   }
 
   @override

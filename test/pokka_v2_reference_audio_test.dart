@@ -13,11 +13,14 @@ import 'package:kikoeru_flutter/src/services/dubbing/pokka_model_manager.dart';
 
 class _FakePlayer implements DubbingAudioPort {
   @override
-  Future<void> playFile(File file, {double volume = 1.0}) async {}
+  Future<void> playFile(File file, {double volume = 1.0, double speed = 1.0}) async {}
   @override
   Future<void> stop() async {}
   @override
   Future<void> pause() async {}
+
+  @override
+  Future<void> setSpeed(double speed) async {}
 }
 
 

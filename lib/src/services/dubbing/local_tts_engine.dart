@@ -1,5 +1,5 @@
 // 端内本地配音引擎端口：控制器只依赖本抽象，真实实现为 Pokka Mini，
-// 后续标准 ZipVoice / VoiceBag 等兜底后端可按同一接口接入并在设置中切换。
+// 本地 TTS 引擎抽象；当前版本只由 Pokka Mini 实现。
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -35,7 +35,6 @@ class LocalVoiceHandle {
   /// 本次是否直接复用已有缓存（未重新克隆）。
   final bool reused;
 
-  /// 参考音对应的转写文本（仅 VoiceBag 等配对克隆引擎使用，可空）。
   final String? referenceText;
 }
 
@@ -83,7 +82,15 @@ abstract class LocalTtsEngine {
     required String utteranceId,
     String language = 'zh',
     List<String> prefetchTexts = const [],
+    double volume = 1.0,
+    double speed = 1.0,
   });
+
+  /// 即时更新当前 TTS 播放路音量；不影响原声播放器。
+  Future<void> setVolume(double volume);
+
+  /// 即时更新当前 TTS 播放路倍速；保持音调不变，不重启当前句。
+  Future<void> setPlaybackSpeed(double speed);
 
   /// 立即停止播放、取消未完成合成与预取。
   Future<void> stop();

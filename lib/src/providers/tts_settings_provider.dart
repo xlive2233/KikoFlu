@@ -9,7 +9,6 @@ import '../models/local_tts_backend.dart';
 import '../models/tts_provider.dart';
 import '../services/dubbing/dubbing_synthesizer.dart';
 import '../services/dubbing/tts_gateway.dart';
-import '../services/dubbing/voicebag_config.dart';
 import '../services/tts_cache_service.dart';
 import '../services/voice_profile_store.dart';
 
@@ -24,14 +23,10 @@ class TtsSettings {
   final int prefetchAhead;
   final bool cacheEnabled;
 
-  /// 是否使用端内本地克隆配音（默认开启；关闭后走旧 Fish 云端路径）。
+  /// 是否使用端内本地 Pokka 克隆配音。
   final bool useLocalEngine;
 
-  /// 端内本地后端：默认 Pokka Mini，标准 ZipVoice 仅作兜底切换位。
   final LocalTtsBackend localBackend;
-
-  /// VoiceBag（本机 HTTP）引擎配置；选择 Pokka / ZipVoice 时不参与合成。
-  final VoiceBagConfig voicebagConfig;
 
   /// 参考音降噪档位：0 关，1 轻度，2 标准，3 强力。仅作用于参考人声编码前。
   final int referenceDenoiseLevel;
@@ -45,9 +40,12 @@ class TtsSettings {
   /// Pokka 配音语言覆盖：`auto` 按文本检测，`zh`/`ja` 强制指定。
   final String pokkaLanguageMode;
 
+  /// 配音路输出音量 0.0–1.0；只作用于本地 TTS 播放，不压低或改变原声。
+  final double ttsVolume;
+
   const TtsSettings({
     this.dubbingEnabled = false,
-    this.activeProviderId = 'fish-default',
+    this.activeProviderId = '',
     this.providers = const <TtsProviderConfig>[],
     this.defaultVoiceProfileId,
     this.duckVolume = 0.25,
@@ -56,26 +54,12 @@ class TtsSettings {
     this.cacheEnabled = true,
     this.useLocalEngine = true,
     this.localBackend = LocalTtsBackend.pokkaMini,
-    this.voicebagConfig = const VoiceBagConfig(),
     this.referenceDenoiseLevel = 0,
     this.referenceTrimSilence = false,
     this.referenceProcessingOrder = 'denoise_first',
     this.pokkaLanguageMode = 'auto',
+    this.ttsVolume = 1.0,
   });
-
-  /// 默认直连 Fish Audio 的 provider。
-  /// baseUrl 可改为自建代理地址；apiKey 存本机设置，由用户填写；
-  /// proxyToken 仅在自建代理时填写，可留空。
-  static const TtsProviderConfig defaultFishProvider = TtsProviderConfig(
-    id: 'fish-default',
-    name: 'Fish Audio',
-    protocol: TtsProtocolType.fishAudio,
-    baseUrl: 'https://api.fish.audio',
-    model: 's3-pro-free',
-    apiKey: '',
-    proxyToken: '',
-    enabled: true,
-  );
 
   TtsProviderConfig? get activeProvider {
     for (final provider in providers) {
@@ -104,11 +88,11 @@ class TtsSettings {
     bool? cacheEnabled,
     bool? useLocalEngine,
     LocalTtsBackend? localBackend,
-    VoiceBagConfig? voicebagConfig,
     int? referenceDenoiseLevel,
     bool? referenceTrimSilence,
     String? referenceProcessingOrder,
     String? pokkaLanguageMode,
+    double? ttsVolume,
   }) {
     return TtsSettings(
       dubbingEnabled: dubbingEnabled ?? this.dubbingEnabled,
@@ -123,12 +107,12 @@ class TtsSettings {
       cacheEnabled: cacheEnabled ?? this.cacheEnabled,
       useLocalEngine: useLocalEngine ?? this.useLocalEngine,
       localBackend: localBackend ?? this.localBackend,
-      voicebagConfig: voicebagConfig ?? this.voicebagConfig,
       referenceDenoiseLevel: referenceDenoiseLevel ?? this.referenceDenoiseLevel,
       referenceTrimSilence: referenceTrimSilence ?? this.referenceTrimSilence,
       referenceProcessingOrder:
           referenceProcessingOrder ?? this.referenceProcessingOrder,
       pokkaLanguageMode: pokkaLanguageMode ?? this.pokkaLanguageMode,
+      ttsVolume: (ttsVolume ?? this.ttsVolume).clamp(0.0, 1.0).toDouble(),
     );
   }
 
@@ -144,11 +128,11 @@ class TtsSettings {
       'cacheEnabled': cacheEnabled,
       'useLocalEngine': useLocalEngine,
       'localBackend': localBackend.storageKey,
-      'voicebagConfig': voicebagConfig.toJson(),
       'referenceDenoiseLevel': referenceDenoiseLevel,
       'referenceTrimSilence': referenceTrimSilence,
       'referenceProcessingOrder': referenceProcessingOrder,
       'pokkaLanguageMode': pokkaLanguageMode,
+      'ttsVolume': ttsVolume,
     };
   }
 
@@ -165,7 +149,7 @@ class TtsSettings {
     }
     return TtsSettings(
       dubbingEnabled: json['dubbingEnabled'] == true,
-      activeProviderId: json['activeProviderId']?.toString() ?? 'fish-default',
+      activeProviderId: json['activeProviderId']?.toString() ?? '',
       providers: providers,
       defaultVoiceProfileId: json['defaultVoiceProfileId']?.toString(),
       duckVolume: (json['duckVolume'] as num?)?.toDouble() ?? 0.25,
@@ -176,11 +160,6 @@ class TtsSettings {
       localBackend: LocalTtsBackendInfo.fromStorage(
         json['localBackend']?.toString(),
       ),
-      voicebagConfig: VoiceBagConfig.fromJson(
-        json['voicebagConfig'] is Map<String, Object?>
-            ? json['voicebagConfig'] as Map<String, Object?>
-            : null,
-      ),
       referenceDenoiseLevel:
           (json['referenceDenoiseLevel'] as num?)?.toInt() ?? 0,
       referenceTrimSilence: json['referenceTrimSilence'] == true,
@@ -188,6 +167,7 @@ class TtsSettings {
       pokkaLanguageMode: _normalizePokkaLanguageMode(
         json['pokkaLanguageMode']?.toString(),
       ),
+      ttsVolume: ((json['ttsVolume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble(),
     );
   }
 }
@@ -229,13 +209,7 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
     }
   }
 
-  TtsSettings _withDefaultProvider(TtsSettings settings) {
-    final exists = settings.providers
-        .any((p) => p.id == TtsSettings.defaultFishProvider.id);
-    if (exists) return settings;
-    final providers = [...settings.providers, TtsSettings.defaultFishProvider];
-    return settings.copyWith(providers: providers);
-  }
+  TtsSettings _withDefaultProvider(TtsSettings settings) => settings;
 
   Future<void> _persist(TtsSettings settings) async {
     state = settings;
@@ -303,9 +277,6 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
   Future<void> setLocalBackend(LocalTtsBackend backend) =>
       _persist(state.copyWith(localBackend: backend));
 
-  Future<void> setVoicebagConfig(VoiceBagConfig config) =>
-      _persist(state.copyWith(voicebagConfig: config));
-
   Future<void> setReferenceDenoiseLevel(int level) => _persist(
         state.copyWith(referenceDenoiseLevel: level.clamp(0, 3)),
       );
@@ -316,6 +287,9 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
   Future<void> setReferenceProcessingOrder(String order) => _persist(
         state.copyWith(referenceProcessingOrder: 'denoise_first'),
       );
+
+  Future<void> setTtsVolume(double volume) =>
+      _persist(state.copyWith(ttsVolume: volume.clamp(0.0, 1.0)));
 
   Future<void> setPokkaLanguageMode(String mode) => _persist(
         state.copyWith(
@@ -330,6 +304,7 @@ class TtsSettingsNotifier extends StateNotifier<TtsSettings> {
           referenceTrimSilence: false,
           referenceProcessingOrder: 'denoise_first',
           pokkaLanguageMode: 'auto',
+          ttsVolume: 1.0,
         ),
       );
 }

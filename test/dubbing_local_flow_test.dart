@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/audio_track.dart';
-import 'package:kikoeru_flutter/src/models/local_tts_backend.dart';
 import 'package:kikoeru_flutter/src/models/lyric/lyric_line.dart';
 import 'package:kikoeru_flutter/src/providers/dubbing_provider.dart';
 import 'package:kikoeru_flutter/src/providers/lyric_provider.dart';
@@ -18,7 +17,7 @@ class _FakePlayer implements DubbingAudioPort {
   int playCalls = 0;
 
   @override
-  Future<void> playFile(File file, {double volume = 1.0}) async {
+  Future<void> playFile(File file, {double volume = 1.0, double speed = 1.0}) async {
     playCalls++;
   }
 
@@ -29,6 +28,9 @@ class _FakePlayer implements DubbingAudioPort {
 
   @override
   Future<void> pause() async {}
+
+  @override
+  Future<void> setSpeed(double speed) async {}
 }
 
 class _FakeLocalEngine implements LocalTtsEngine {
@@ -51,6 +53,12 @@ class _FakeLocalEngine implements LocalTtsEngine {
   final List<String> utteranceIds = [];
   final List<AudioTrack> provisionedTracks = [];
   final List<List<LyricLine>> provisionedLyrics = [];
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {}
 
   @override
   Stream<LocalUtteranceEvent> get events => _events.stream;
@@ -96,6 +104,8 @@ class _FakeLocalEngine implements LocalTtsEngine {
     required String utteranceId,
     String language = 'zh',
     List<String> prefetchTexts = const [],
+    double volume = 1.0,
+    double speed = 1.0,
   }) async {
     speakCalls++;
     spokenTexts.add(text);
@@ -384,32 +394,6 @@ void main() {
     controller.updateSettings(_localSettings(enabled: false));
     await tester.pump();
     expect(controller.state.status, DubbingStatus.disabled);
-  });
-
-  testWidgets('标准 ZipVoice 兜底未启用时明确报错并自动关闭', (tester) async {
-    final player = _FakePlayer();
-    final engine = _FakeLocalEngine();
-    final errors = <String>[];
-    var restoreCalls = 0;
-
-    final controller = DubbingController(
-      player: player,
-      localEngine: engine,
-      duckOriginalVolume: (_) {},
-      restoreOriginalVolume: () => restoreCalls++,
-      onFatalError: errors.add,
-    );
-    controller.onTrackChanged('h1', _track());
-    controller.onLyricsChanged([_line('兜底句', 0, 4000)], null, true);
-    controller.updateSettings(
-      _localSettings().copyWith(localBackend: LocalTtsBackend.zipVoice),
-    );
-    await tester.pump();
-
-    expect(errors.single, contains('ZipVoice'));
-    expect(controller.state.status, DubbingStatus.error);
-    expect(restoreCalls, 1);
-    expect(engine.ensureCalls, 0);
   });
 
   testWidgets('已有歌词后创建控制器并开启配音（暂停状态）：不卡等待字幕，克隆完成后保持暂停', (tester) async {

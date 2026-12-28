@@ -5,7 +5,8 @@ import 'package:just_audio/just_audio.dart';
 
 /// 配音片段播放端口：便于测试用假播放器替换 [DubbingPlayer]。
 abstract class DubbingAudioPort {
-  Future<void> playFile(File file, {double volume});
+  Future<void> playFile(File file, {double volume, double speed});
+  Future<void> setSpeed(double speed);
   Future<void> stop();
   Future<void> pause();
 }
@@ -32,6 +33,7 @@ class DubbingPlayer implements DubbingAudioPort {
   AudioPlayer? _player;
   File? _currentFile;
   double _volume = 1.0;
+  double _speed = 1.0;
   bool _disposed = false;
 
   static AudioPlayer _defaultFactory() => AudioPlayer(
@@ -51,7 +53,7 @@ class DubbingPlayer implements DubbingAudioPort {
 
   /// 播放指定音频片段；[volume] 为配音路自身音量（0.0–1.0）。
   @override
-  Future<void> playFile(File file, {double volume = 1.0}) async {
+  Future<void> playFile(File file, {double volume = 1.0, double speed = 1.0}) async {
     if (_disposed) return;
     if (!await file.exists()) {
       throw FileSystemException('配音音频文件不存在', file.path);
@@ -62,7 +64,9 @@ class DubbingPlayer implements DubbingAudioPort {
     }
     _currentFile = file;
     _volume = volume.clamp(0.0, 1.0).toDouble();
+    _speed = speed.clamp(0.25, 2.0).toDouble();
     await _internal.setVolume(_volume);
+    await _internal.setSpeed(_speed);
     await _internal.setFilePath(file.path);
     await _internal.play();
   }
@@ -83,6 +87,12 @@ class DubbingPlayer implements DubbingAudioPort {
   }
 
   /// 设置配音路音量。
+  Future<void> setSpeed(double speed) async {
+    if (_disposed) return;
+    _speed = speed.clamp(0.25, 2.0).toDouble();
+    await _internal.setSpeed(_speed);
+  }
+
   Future<void> setVolume(double volume) async {
     if (_disposed) return;
     _volume = volume.clamp(0.0, 1.0).toDouble();

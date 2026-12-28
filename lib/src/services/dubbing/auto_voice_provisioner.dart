@@ -131,7 +131,7 @@ class AutoVoiceProvisioner {
         config.proxyToken.trim().isEmpty) {
       throw VoiceProvisionException(
         code: VoiceProvisionErrorCode.missingApiKey,
-        message: '配音未配置 Fish Audio API Key',
+        message: '配音服务未配置可用凭据',
       );
     }
 

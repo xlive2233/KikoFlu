@@ -13,7 +13,7 @@ class _FakePlayer implements DubbingAudioPort {
   int pauseCalls = 0;
 
   @override
-  Future<void> playFile(File file, {double volume = 1.0}) async {
+  Future<void> playFile(File file, {double volume = 1.0, double speed = 1.0}) async {
     playedFile = file;
   }
 
@@ -26,6 +26,9 @@ class _FakePlayer implements DubbingAudioPort {
   Future<void> pause() async {
     pauseCalls++;
   }
+
+  @override
+  Future<void> setSpeed(double speed) async {}
 }
 
 class _FakeSynthesizer implements DubbingSynthesizerPort {
@@ -81,7 +84,7 @@ TtsSettings _settings({
       providers: [
         TtsProviderConfig(
           id: 'p1',
-          name: 'Fish Audio',
+          name: '远端接口',
           protocol: TtsProtocolType.fishAudio,
           apiKey: apiKey ?? '',
         ),
@@ -256,26 +259,6 @@ void main() {
     expect(player.playedFile?.path, '/tmp/cached.mp3');
   });
 
-  testWidgets('缺少 Fish API Key：标记原因且不进入合成', (tester) async {
-    final player = _FakePlayer();
-    final synthesizer = _FakeSynthesizer();
-
-    final controller = DubbingController(
-      player: player,
-      synthesizer: synthesizer,
-      duckOriginalVolume: (_) {},
-      restoreOriginalVolume: () {},
-    );
-    controller.updateSettings(_settings(apiKey: ''), remoteVoiceId: 'voice-1');
-    controller.onLyricsChanged([_line('缺 Key 句', 0, 4000)], null, true);
-    controller.onPosition(const Duration(milliseconds: 1000));
-    await tester.pump();
-
-    expect(controller.state.reason, DubbingBlockReason.missingApiKey);
-    expect(controller.state.status, DubbingStatus.idle);
-    expect(player.playedFile, isNull);
-    expect(synthesizer.synthCalls, 0);
-  });
 
   testWidgets('缺少默认音色：标记原因且不进入合成', (tester) async {
     final player = _FakePlayer();

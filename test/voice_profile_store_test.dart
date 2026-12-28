@@ -25,7 +25,7 @@ void main() {
 
     final profile = TtsVoiceProfile(
       id: 'profile-1',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'voice-abc',
       name: '测试音色',
       createdAt: DateTime(2026, 12, 27),
@@ -54,7 +54,7 @@ void main() {
 
     final profile = TtsVoiceProfile(
       id: 'profile-2',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'voice-xyz',
       name: '级联删除音色',
       samplePath: sampleFile.path,
@@ -78,7 +78,7 @@ void main() {
 
     final first = TtsVoiceProfile(
       id: 'p1',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'v1',
       name: '音色一',
       isDefault: true,
@@ -86,7 +86,7 @@ void main() {
     );
     final second = TtsVoiceProfile(
       id: 'p2',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'v2',
       name: '音色二',
       isDefault: true,

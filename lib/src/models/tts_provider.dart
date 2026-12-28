@@ -119,7 +119,7 @@ class TtsProviderCapabilities {
 
 /// TTS provider 配置。走代理时 [apiKey] 留空，由代理注入 Authorization。
 class TtsProviderConfig {
-  /// 唯一 id，如 'fish-default'。
+  /// 唯一 id。
   final String id;
 
   /// 展示名。
@@ -127,8 +127,7 @@ class TtsProviderConfig {
 
   final TtsProtocolType protocol;
 
-  /// Fish 代理: http://host:8787/fish；Fish 直连: https://api.fish.audio；
-  /// OpenAI: https://api.openai.com/v1。
+  /// 远端 TTS 接口地址。
   final String baseUrl;
 
   /// 's3-pro-free' | 's3-pro' | 'gpt-4o-mini-tts' ...

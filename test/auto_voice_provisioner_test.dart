@@ -79,10 +79,10 @@ LyricLine _line(int startMs, int endMs, String text) => LyricLine(
     );
 
 const fishConfig = TtsProviderConfig(
-  id: 'fish-default',
-  name: 'Fish Audio',
+  id: 'remote-1',
+  name: '远端接口',
   protocol: TtsProtocolType.fishAudio,
-  baseUrl: 'https://api.fish.audio',
+  baseUrl: 'https://example.com/tts',
   model: 's3-pro-free',
   apiKey: 'test-key',
 );
@@ -122,7 +122,7 @@ void main() {
     // 预置一条默认音色，确保新克隆不夺默认。
     await store.upsert(TtsVoiceProfile(
       id: 'default-old',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'remote-old',
       name: '旧默认',
       createdAt: DateTime.fromMillisecondsSinceEpoch(1),
@@ -169,7 +169,7 @@ void main() {
     expect(defaultProfile?.id, 'default-old');
 
     // 确定性 id：同一 provider + sourceKey 重算应一致。
-    final expectedId = autoProfileIdFor('fish-default', 'hash:hash-one');
+    final expectedId = autoProfileIdFor('remote-1', 'hash:hash-one');
     expect(result.profile.id, expectedId);
   });
 
@@ -275,7 +275,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('缺 Fish API Key 抛 missingApiKey；不支持克隆协议抛 unsupportedProvider',
+  test('缺少凭据抛 missingApiKey；不支持克隆协议抛 unsupportedProvider',
       () async {
     final store = await makeStore();
     final provisioner = AutoVoiceProvisioner(
@@ -287,8 +287,8 @@ void main() {
     final lyrics = [_line(0, 5000, '人声歌词第一段内容')];
 
     const noKey = TtsProviderConfig(
-      id: 'fish-default',
-      name: 'Fish Audio',
+      id: 'remote-1',
+      name: '远端接口',
       protocol: TtsProtocolType.fishAudio,
       apiKey: '',
       proxyToken: '',
@@ -301,7 +301,7 @@ void main() {
     }
     expect(missingKey, isNotNull);
     expect(missingKey!.code, VoiceProvisionErrorCode.missingApiKey);
-    expect(missingKey.message, '配音未配置 Fish Audio API Key');
+    expect(missingKey.message, "配音服务未配置可用凭据");
 
     const custom = TtsProviderConfig(
       id: 'custom-http',
@@ -530,7 +530,7 @@ void main() {
     final store = await makeStore();
     await store.upsert(TtsVoiceProfile(
       id: 'p-match',
-      providerId: 'fish-default',
+      providerId: 'remote-1',
       remoteVoiceId: 'remote-match',
       name: '匹配',
       createdAt: DateTime.fromMillisecondsSinceEpoch(1),

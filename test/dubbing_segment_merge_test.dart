@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/audio_track.dart';
-import 'package:kikoeru_flutter/src/models/local_tts_backend.dart';
 import 'package:kikoeru_flutter/src/models/lyric/lyric_line.dart';
 import 'package:kikoeru_flutter/src/providers/tts_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/dubbing/dubbing_controller.dart';
@@ -13,11 +12,14 @@ import 'package:kikoeru_flutter/src/services/dubbing/local_tts_engine.dart';
 
 class _FakePlayer implements DubbingAudioPort {
   @override
-  Future<void> playFile(File file, {double volume = 1.0}) async {}
+  Future<void> playFile(File file, {double volume = 1.0, double speed = 1.0}) async {}
   @override
   Future<void> stop() async {}
   @override
   Future<void> pause() async {}
+
+  @override
+  Future<void> setSpeed(double speed) async {}
 }
 
 class _FakeEngine implements LocalTtsEngine {
@@ -30,6 +32,12 @@ class _FakeEngine implements LocalTtsEngine {
 
   /// 置为 true 时每次 speak 都抛异常，用于失败回退测试。
   bool throwOnSpeak = false;
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {}
 
   @override
   Stream<LocalUtteranceEvent> get events => eventController.stream;
@@ -62,6 +70,8 @@ class _FakeEngine implements LocalTtsEngine {
     required String utteranceId,
     String language = 'zh',
     List<String> prefetchTexts = const [],
+    double volume = 1.0,
+    double speed = 1.0,
   }) async {
     speakCalls++;
     spokenTexts.add(text);
@@ -97,7 +107,6 @@ const _track = AudioTrack(
 TtsSettings _settings() => const TtsSettings(
       dubbingEnabled: true,
       useLocalEngine: true,
-      localBackend: LocalTtsBackend.pokkaMini,
     );
 
 DubbingController _controller(_FakeEngine engine) => DubbingController(

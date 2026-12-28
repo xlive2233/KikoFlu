@@ -24,9 +24,9 @@ class RecordingHttpClient implements TtsHttpClient {
 }
 
 TtsProviderConfig _fishConfig() => const TtsProviderConfig(
-      id: 'fish-default',
-      name: 'Fish Audio（代理）',
-      protocol: TtsProtocolType.fishAudio,
+      id: 'remote-1',
+      name: '远端接口',
+      protocol: TtsProtocolType.openAiCompatible,
       baseUrl: 'http://127.0.0.1:8787/fish',
       model: 's3-pro-free',
       apiKey: '',
