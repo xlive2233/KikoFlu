@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/dubbing_provider.dart';
 import '../providers/tts_settings_provider.dart';
+import '../providers/transcription_subtitle_settings_provider.dart';
 import '../widgets/settings_section.dart';
 
 /// 中文配音（TTS）设置子页。当前版本只保留端内 Pokka Mini 主线。
@@ -19,11 +22,28 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   bool _modelBusy = false;
   double? _modelProgress;
   String? _modelMessage;
+  late TextEditingController _translBaseUrlController;
+  late TextEditingController _translUsernameController;
+  late TextEditingController _translPasswordController;
+  Timer? _translSaveTimer;
 
   @override
   void initState() {
     super.initState();
+    final transl = ref.read(transcriptionSubtitleSettingsProvider);
+    _translBaseUrlController = TextEditingController(text: transl.baseUrl);
+    _translUsernameController = TextEditingController(text: transl.username);
+    _translPasswordController = TextEditingController(text: transl.password);
     Future.microtask(_refreshModelStatus);
+  }
+
+  @override
+  void dispose() {
+    _translSaveTimer?.cancel();
+    _translBaseUrlController.dispose();
+    _translUsernameController.dispose();
+    _translPasswordController.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshModelStatus() async {
@@ -115,9 +135,23 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     );
   }
 
+  void _scheduleTranslPersist() {
+    _translSaveTimer?.cancel();
+    _translSaveTimer = Timer(const Duration(milliseconds: 450), _persistTransl);
+  }
+
+  Future<void> _persistTransl() {
+    return ref.read(transcriptionSubtitleSettingsProvider.notifier).updateConnection(
+          baseUrl: _translBaseUrlController.text.trim(),
+          username: _translUsernameController.text.trim(),
+          password: _translPasswordController.text,
+        );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(ttsSettingsProvider);
+    final transl = ref.watch(transcriptionSubtitleSettingsProvider);
     final ttsVolume = (settings.ttsVolume * 100).round();
 
     return SettingsSubpageScaffold(
@@ -245,6 +279,108 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 16),
+          SettingsSectionList(
+            children: [
+              SettingsSwitchTile(
+                icon: Icons.subtitles_outlined,
+                title: '无字幕自动翻译字幕',
+                subtitle: '曲目缺少字幕时自动提交听写与翻译任务；失败时保持原流程',
+                value: transl.enabled,
+                onChanged: (enabled) => ref
+                    .read(transcriptionSubtitleSettingsProvider.notifier)
+                    .setEnabled(enabled),
+              ),
+            ],
+          ),
+          if (transl.enabled) ...[
+            const SizedBox(height: 16),
+            SettingsSectionCard(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '服务连接',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _translBaseUrlController,
+                      onChanged: (_) => _scheduleTranslPersist(),
+                      decoration: const InputDecoration(
+                        labelText: '服务地址',
+                        hintText: 'http://服务地址:端口',
+                        border: OutlineInputBorder(),
+                      ),
+                      keyboardType: TextInputType.url,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _translUsernameController,
+                      onChanged: (_) => _scheduleTranslPersist(),
+                      decoration: const InputDecoration(
+                        labelText: '用户名',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _translPasswordController,
+                      onChanged: (_) => _scheduleTranslPersist(),
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: '密码',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: transl.sourceLang,
+                            decoration: const InputDecoration(labelText: '源语言'),
+                            items: const [
+                              DropdownMenuItem(value: 'ja', child: Text('日语')),
+                              DropdownMenuItem(value: 'en', child: Text('英语')),
+                              DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                              DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                            ],
+                            onChanged: (value) => ref
+                                .read(transcriptionSubtitleSettingsProvider.notifier)
+                                .setLanguages(sourceLang: value),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: transl.targetLang,
+                            decoration: const InputDecoration(labelText: '目标语言'),
+                            items: const [
+                              DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                              DropdownMenuItem(value: 'en', child: Text('英语')),
+                              DropdownMenuItem(value: 'ja', child: Text('日语')),
+                              DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                            ],
+                            onChanged: (value) => ref
+                                .read(transcriptionSubtitleSettingsProvider.notifier)
+                                .setLanguages(targetLang: value),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '翻译由服务端完成，App 不配置翻译模型 Key；本机保存的地址与凭据不会写入日志。',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           SettingsSectionCard(
             child: Padding(

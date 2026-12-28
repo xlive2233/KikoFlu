@@ -2,6 +2,7 @@ import 'lyric_line.dart';
 import 'parsers/ass_lyric_parser.dart';
 import 'parsers/lrc_lyric_parser.dart';
 import 'parsers/sbv_lyric_parser.dart';
+import 'parsers/srt_lyric_parser.dart';
 import 'parsers/ttml_lyric_parser.dart';
 import 'parsers/web_vtt_lyric_parser.dart';
 
@@ -17,6 +18,8 @@ class LyricParser {
       result = parseTTML(content);
     } else if (SbvLyricParser.matches(content)) {
       result = parseSBV(content);
+    } else if (SrtLyricParser.matches(content)) {
+      result = parseSRT(content);
     } else {
       result = parseWebVTT(content);
     }
@@ -42,6 +45,10 @@ class LyricParser {
 
   static List<LyricLine> parseSBV(String content) {
     return SbvLyricParser.parse(content);
+  }
+
+  static List<LyricLine> parseSRT(String content) {
+    return SrtLyricParser.parse(content);
   }
 
   static List<LyricLine> parseTTML(String content) {

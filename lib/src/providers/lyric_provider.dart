@@ -18,6 +18,8 @@ import '../services/log_service.dart';
 import '../utils/encoding_utils.dart';
 import '../services/server_lyric_service.dart';
 import '../services/translation_service.dart';
+import '../providers/translation_subtitle_coordinator.dart';
+import '../services/translation_subtitle/translation_subtitle_service.dart';
 import '../services/subtitle_translation.dart';
 import '../services/storage_service.dart';
 import 'auth_provider.dart';
@@ -226,6 +228,13 @@ class LyricController extends StateNotifier<LyricState> {
     return future;
   }
 
+
+  void _maybeGenerateMissingLyrics(AudioTrack track) {
+    unawaited(
+      ref.read(translationSubtitleCoordinatorProvider.notifier).startFor(track),
+    );
+  }
+
   String _lyricTrackKey(AudioTrack track) => [
     track.hash ?? '',
     track.workId ?? '',
@@ -291,6 +300,7 @@ class LyricController extends StateNotifier<LyricState> {
           requestId,
           LyricState(lyrics: [], isLoading: false),
         );
+        _maybeGenerateMissingLyrics(track);
         return;
       }
 
@@ -320,6 +330,7 @@ class LyricController extends StateNotifier<LyricState> {
           requestId,
           LyricState(lyrics: [], isLoading: false),
         );
+        _maybeGenerateMissingLyrics(track);
         return;
       }
 
@@ -643,7 +654,51 @@ class LyricController extends StateNotifier<LyricState> {
   // 清空字幕
   void clearLyrics() {
     _beginLoadRequest();
+    ref.read(translationSubtitleCoordinatorProvider.notifier).cancelForTrack(null);
     state = LyricState();
+  }
+
+  /// 接受远端听写/翻译生成的字幕：写入现有文本缓存，并刷新当前播放歌词流。
+  Future<void> applyGeneratedLyrics({
+    required AudioTrack track,
+    required GeneratedSubtitle subtitle,
+  }) async {
+    if (!_isSameTrack(ref.read(currentTrackProvider).value, track)) return;
+    if (subtitle.lines.isEmpty) return;
+
+    final hash = (track.hash?.trim().isNotEmpty ?? false) ? track.hash! : track.id;
+    final workId = track.workId ?? 0;
+    try {
+      await CacheService.cacheTextContent(
+        workId: workId,
+        hash: hash,
+        content: subtitle.content,
+      );
+    } catch (_) {
+      // 缓存写入失败不阻断当前播放页展示。
+    }
+
+    String? savedPath;
+    try {
+      final extension = subtitle.fileName.toLowerCase().endsWith(".srt")
+          ? "srt"
+          : "lrc";
+      final name = SubtitleLibraryService.removeAudioExtension(track.title);
+      savedPath = await SubtitleLibraryService.saveSubtitleBytes(
+        "$name.$extension",
+        utf8.encode(subtitle.content),
+        stillCurrent: () =>
+            _isSameTrack(ref.read(currentTrackProvider).value, track),
+      );
+    } catch (_) {
+      // 字幕库保存失败时仍保留本次内存展示与文本缓存。
+    }
+
+    state = LyricState(
+      lyrics: subtitle.lines,
+      isLoading: false,
+      lyricUrl: savedPath ?? track.lyricUrl,
+    );
   }
 
   /// 调整字幕轴偏移
