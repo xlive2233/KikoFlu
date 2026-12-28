@@ -744,4 +744,51 @@ void main() {
     expect(controller.state.errorMessage, isNull);
     expect(errors, isEmpty);
   });
+
+  testWidgets('切曲后等待新字幕；字幕到达才克隆启动，重复字幕回调不叠句',
+      (tester) async {
+    final player = _FakePlayer();
+    final engine = _FakeLocalEngine();
+    var restoreCalls = 0;
+
+    final controller = DubbingController(
+      player: player,
+      localEngine: engine,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () => restoreCalls++,
+    );
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.onLyricsChanged([_line('旧曲第一句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings());
+    await tester.pump();
+
+    expect(engine.provisionCalls, 1);
+    expect(engine.spokenTexts, ['旧曲第一句']);
+
+    // 自动切到新曲：旧 TTS 停止，但新曲字幕尚未到达前不得再次克隆 / 合成。
+    controller.onTrackChanged('h2', _track(id: 't2', hash: 'h2'));
+    await tester.pump();
+    expect(engine.provisionCalls, 1);
+    expect(engine.spokenTexts, ['旧曲第一句']);
+    expect(controller.state.status, DubbingStatus.preparing);
+
+    // 新曲字幕广播到达后，才重新克隆新音频并从第一句启动配音。
+    controller.onLyricsChanged([_line('新曲第一句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(engine.provisionCalls, 2);
+    expect(engine.provisionedTracks.last.hash, 'h2');
+    expect(engine.spokenTexts.last, '新曲第一句');
+    expect(controller.state.status, DubbingStatus.synthesizing);
+
+    // 回前台或字幕刷新时重复收到相同字幕：不得重启克隆 / 合成，避免叠句。
+    final provisionBefore = engine.provisionCalls;
+    final speakBefore = engine.speakCalls;
+    controller.onLyricsChanged([_line('新曲第一句', 0, 4000)], null, true);
+    await tester.pump();
+    expect(engine.provisionCalls, provisionBefore);
+    expect(engine.speakCalls, speakBefore);
+    expect(engine.spokenTexts.last, '新曲第一句');
+  });
 }

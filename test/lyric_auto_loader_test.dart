@@ -323,4 +323,79 @@ void main() {
 
     autoLoaderSubscription.close();
   });
+
+  test('主动字幕入口：后台切曲事件直接加载新曲字幕，不等回前台重建', () async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'lyric_active_load_',
+    );
+    final track1Subtitle = File('${tempDir.path}/track01.lrc');
+    final track2Subtitle = File('${tempDir.path}/track02.lrc');
+    await track1Subtitle.writeAsString('[00:01.00]active first');
+    await track2Subtitle.writeAsString('[00:01.00]active second');
+
+    var loaderCalls = 0;
+    final trackChanges = StreamController<AudioTrack?>();
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        subtitleLibraryPriorityProvider.overrideWith(
+          (ref) => _SubtitlePriorityNotifier(),
+        ),
+        playbackLyricFileTreeLoaderProvider.overrideWithValue((track) async {
+          loaderCalls++;
+          return [
+            {
+              'type': 'folder',
+              'title': 'Disc',
+              'children': [
+                {
+                  'type': 'audio',
+                  'title': 'track01.mp3',
+                  'hash': 'track-1',
+                },
+                {
+                  'type': 'text',
+                  'title': 'track01.lrc',
+                  'hash': 'local:Disc/track01.lrc',
+                  'localPath': track1Subtitle.path,
+                },
+                {
+                  'type': 'audio',
+                  'title': 'track02.mp3',
+                  'hash': 'track-2',
+                },
+                {
+                  'type': 'text',
+                  'title': 'track02.lrc',
+                  'hash': 'local:Disc/track02.lrc',
+                  'localPath': track2Subtitle.path,
+                },
+              ],
+            },
+          ];
+        }),
+      ],
+    );
+
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final track1 = _track('track-1', 'track01.mp3');
+    trackChanges.add(track1);
+    await container.read(currentTrackProvider.future);
+
+    await ensureLyricsForTrack(container.read, track1);
+    await _waitForLyricText(container, 'active first');
+
+    final track2 = _track('track-2', 'track02.mp3');
+    await ensureLyricsForTrack(container.read, track2);
+    await _waitForLyricText(container, 'active second');
+
+    expect(loaderCalls, 1);
+  });
 }

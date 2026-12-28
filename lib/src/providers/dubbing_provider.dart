@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -201,6 +202,11 @@ final dubbingControllerProvider =
           final sameTrack = trackKey != null && trackKey == lastTrackKey;
           lastTrackKey = trackKey;
           controller.onTrackChanged(trackKey, track);
+          // 后台未锁屏自动切曲时，配音链路不能只等 UI 上的字幕自动加载器；
+          // currentTrack 事件到达后直接复用既有缓存 / 本地文件树 / 在线流程补齐字幕。
+          if (!sameTrack && track != null) {
+            unawaited(ensureLyricsForTrack(ref.read, track));
+          }
           if (sameTrack) {
             // 同一曲目重复发射只刷新曲目对象；把当前已加载字幕再喂一次，防止控制器曾被错误清空。
             final currentLyrics = ref.read(lyricControllerProvider);

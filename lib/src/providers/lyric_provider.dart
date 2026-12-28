@@ -159,6 +159,8 @@ class LyricController extends StateNotifier<LyricState> {
   final Ref ref;
   int _loadRequestId = 0;
   int _translationRequestId = 0;
+  String? _loadingTrackKey;
+  Future<void>? _activeLyricLoad;
 
   LyricController(this.ref) : super(LyricState());
 
@@ -203,8 +205,36 @@ class LyricController extends StateNotifier<LyricState> {
         a.sourcePath == b.sourcePath;
   }
 
-  // 根据音频轨道查找并加载字幕
   Future<void> loadLyricForTrack(
+      AudioTrack track, List<dynamic> allFiles) {
+    final trackKey = _lyricTrackKey(track);
+    final activeFuture = _activeLyricLoad;
+    if (_loadingTrackKey == trackKey &&
+        state.isLoading &&
+        activeFuture != null) {
+      return activeFuture;
+    }
+    final future = _loadLyricForTrack(track, allFiles);
+    _loadingTrackKey = trackKey;
+    _activeLyricLoad = future;
+    unawaited(future.whenComplete(() {
+      if (identical(_activeLyricLoad, future)) {
+        _activeLyricLoad = null;
+        _loadingTrackKey = null;
+      }
+    }));
+    return future;
+  }
+
+  String _lyricTrackKey(AudioTrack track) => [
+    track.hash ?? '',
+    track.workId ?? '',
+    track.id,
+    track.title,
+  ].join('|');
+
+  // 根据音频轨道查找并加载字幕
+  Future<void> _loadLyricForTrack(
       AudioTrack track, List<dynamic> allFiles) async {
     final requestId = _beginLoadRequest();
     _log.captureOutput(
@@ -1217,6 +1247,39 @@ class FileListController extends StateNotifier<FileListState> {
     if (workId != null && state.workId != workId) return;
     state = FileListState();
   }
+}
+
+/// 切曲后由配音 Provider 主动补齐字幕加载。
+///
+/// `lyricAutoLoaderProvider` 依赖 UI Provider 树保持监听；配音链路在后台收到
+/// currentTrack 事件时也应直接触发同一套缓存 / 本地文件树 / 在线字幕流程，
+/// 不能等到回前台重建页面后再补加载。
+typedef KikoProviderReader = T Function<T>(ProviderListenable<T> provider);
+
+Future<void> ensureLyricsForTrack(
+  KikoProviderReader read,
+  AudioTrack track,
+) async {
+  final fileListState = read(fileListControllerProvider);
+  if (fileListState.matches(track)) {
+    await read(lyricControllerProvider.notifier)
+        .loadLyricForTrack(track, fileListState.files);
+    return;
+  }
+
+  final files = await read(playbackLyricFileTreeLoaderProvider)(track);
+  if (read(currentTrackProvider).value != track) return;
+
+  if (files.isNotEmpty && track.workId != null) {
+    read(fileListControllerProvider.notifier).updateFiles(
+          files,
+          workId: track.workId!,
+          subtitleWorkDirPath: track.subtitleWorkDirPath,
+        );
+  }
+
+  await read(lyricControllerProvider.notifier)
+      .loadLyricForTrack(track, files);
 }
 
 final fileListControllerProvider =
