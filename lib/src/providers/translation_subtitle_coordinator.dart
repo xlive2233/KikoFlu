@@ -77,7 +77,8 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
     _activeTrackKey = trackKey;
     _log.captureOutput(
       '[TranslationSubtitle] 开始生成字幕: title="${_safeTitle(track)}", '
-      'workId=${track.workId ?? '-'}',
+      'workId=${track.workId ?? '-'}, endpoint=${settings.normalizedBaseUrl}, '
+      'input=${track.url.startsWith("http") ? "url" : "file"}',
     );
     state = TranslationSubtitleState(
       busy: true,
@@ -121,9 +122,11 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
       final exception = error is TranslationSubtitleException ? error : null;
       final reason = exception?.reason ?? "字幕生成失败";
       final statusCode = exception?.statusCode;
+      final detail = _safeDetail(error);
       _log.captureOutput(
         '[TranslationSubtitle] 生成失败: title="${_safeTitle(track)}", '
-        'workId=${track.workId ?? '-'}, reason=$reason, status=${statusCode ?? '-'}',
+        'workId=${track.workId ?? '-'}, reason=$reason, status=${statusCode ?? '-'}, '
+        'detail=$detail',
       );
       state = TranslationSubtitleState(
         busy: false,
@@ -185,6 +188,10 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
         return "未生成可用字幕";
       case "网络连接失败":
         return "网络连接失败，请检查服务地址";
+      case "音频不可用":
+        return "本地音频文件不可用";
+      case "文件过大":
+        return "音频文件过大，无法自动提交";
       default:
         return "字幕生成失败";
     }
@@ -192,6 +199,15 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
 
   String _safeTitle(AudioTrack track) =>
       track.title.trim().replaceAll(RegExp(r'[\r\n"]'), ' ');
+
+  String _safeDetail(Object error) {
+    final detail = error is TranslationSubtitleException
+        ? (error.message ?? error.reason)
+        : error.toString();
+    final text = detail.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isEmpty) return "-";
+    return text.length > 300 ? "${text.substring(0, 300)}…" : text;
+  }
 
   Map<String, String> _sourceHeaders(AuthState auth) {
     final headers = <String, String>{};

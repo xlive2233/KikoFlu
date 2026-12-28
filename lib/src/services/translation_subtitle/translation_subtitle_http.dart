@@ -56,6 +56,7 @@ class DioTranscriptionHttpClient implements TranscriptionHttpClient {
         headers: request.headers,
         responseType: ResponseType.bytes,
         followRedirects: true,
+        validateStatus: (_) => true,
       ),
     );
     return TranscriptionHttpResponse(

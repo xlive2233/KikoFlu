@@ -182,7 +182,9 @@ void main() {
     final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
     expect(logs, contains('生成失败'));
     expect(logs, isNot(contains('demo-password')));
-    expect(logs, isNot(contains('transl.example')));
+    expect(logs, isNot(contains('demo-user')));
+    expect(logs, contains('endpoint=http://transl.example:2370/kikoeta'));
+    expect(logs, contains('detail=网络连接失败'));
   });
 
   test('切曲后旧任务代际被取消，协调器回到空闲状态', () async {

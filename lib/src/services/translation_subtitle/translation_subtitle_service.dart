@@ -145,9 +145,14 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
           error.toString().contains("TimeoutException");
       throw TranslationSubtitleException(
         isTimeout ? "超时" : "网络连接失败",
-        message: error.toString(),
+        message: _cleanError(error),
       );
     }
+  }
+
+  String _cleanError(Object error) {
+    final text = error.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return text.length > 300 ? '${text.substring(0, 300)}…' : text;
   }
 
   TranslationSubtitleException _httpException(int statusCode, String fallback) {
@@ -211,11 +216,17 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
     }
 
     final localPath = _localPath(track);
-    if (localPath == null) throw const FileSystemException("缺少可提交的音频地址");
-    final bytes = File(localPath).readAsBytesSync();
-    if (bytes.length > maxBase64Bytes) {
-      throw const FileSystemException("音频文件超过 Base64 上传大小限制");
+    if (localPath == null) {
+      throw const TranslationSubtitleException("音频不可用", message: "缺少可提交的音频地址");
     }
+    final file = File(localPath);
+    if (!file.existsSync()) {
+      throw const TranslationSubtitleException("音频不可用", message: "本地音频文件不存在");
+    }
+    if (file.lengthSync() > maxBase64Bytes) {
+      throw const TranslationSubtitleException("文件过大", message: "音频文件超过上传大小限制");
+    }
+    final bytes = file.readAsBytesSync();
     return <String, dynamic>{
       "name": name,
       "content_base64": base64Encode(bytes),
