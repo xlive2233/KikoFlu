@@ -18,6 +18,7 @@ import '../utils/system_ui_style.dart';
 import '../widgets/player/player_cover_widget.dart';
 import '../widgets/player/player_controls_widget.dart';
 import '../widgets/player/lyric_display_widget.dart';
+import '../widgets/player/translation_subtitle_status_banner.dart';
 import '../widgets/player/playlist_dialog.dart';
 import '../widgets/work_bookmark_manager.dart';
 import '../widgets/confirmation_dialog.dart';
@@ -676,6 +677,8 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                                           .onSurfaceVariant,
                                     ),
                           ),
+                          const SizedBox(height: 16),
+                          const TranslationSubtitleStatusBanner(),
                         ],
                       ),
                     );
@@ -825,6 +828,12 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
           seekingPosition: _seekingPosition,
           isPortrait: true,
           onLongPress: _enterLyricFullscreen,
+        ),
+        const Positioned(
+          left: 16,
+          right: 16,
+          bottom: 96,
+          child: Center(child: TranslationSubtitleStatusBanner()),
         ),
         Positioned(
           right: 16,

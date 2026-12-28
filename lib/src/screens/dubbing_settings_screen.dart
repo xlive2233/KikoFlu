@@ -14,10 +14,10 @@ class DubbingSettingsScreen extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<DubbingSettingsScreen> createState() =>
-      _DubbingSettingsScreenState();
+      DubbingSettingsScreenState();
 }
 
-class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
+class DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   bool? _modelInstalled;
   bool _modelBusy = false;
   double? _modelProgress;
@@ -25,11 +25,13 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   late TextEditingController _translBaseUrlController;
   late TextEditingController _translUsernameController;
   late TextEditingController _translPasswordController;
+  late final TranscriptionSubtitleSettingsNotifier _translNotifier;
   Timer? _translSaveTimer;
 
   @override
   void initState() {
     super.initState();
+    _translNotifier = ref.read(transcriptionSubtitleSettingsProvider.notifier);
     final transl = ref.read(transcriptionSubtitleSettingsProvider);
     _translBaseUrlController = TextEditingController(text: transl.baseUrl);
     _translUsernameController = TextEditingController(text: transl.username);
@@ -40,6 +42,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   @override
   void dispose() {
     _translSaveTimer?.cancel();
+    flushTranslationSettings();
     _translBaseUrlController.dispose();
     _translUsernameController.dispose();
     _translPasswordController.dispose();
@@ -140,12 +143,24 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     _translSaveTimer = Timer(const Duration(milliseconds: 450), _persistTransl);
   }
 
+  void setTranslationCredentials({
+    required String baseUrl,
+    required String username,
+    required String password,
+  }) {
+    _translBaseUrlController.text = baseUrl.trim();
+    _translUsernameController.text = username.trim();
+    _translPasswordController.text = password;
+  }
+
+  Future<void> flushTranslationSettings() => _persistTransl();
+
   Future<void> _persistTransl() {
-    return ref.read(transcriptionSubtitleSettingsProvider.notifier).updateConnection(
-          baseUrl: _translBaseUrlController.text.trim(),
-          username: _translUsernameController.text.trim(),
-          password: _translPasswordController.text,
-        );
+    return _translNotifier.updateConnection(
+      baseUrl: _translBaseUrlController.text.trim(),
+      username: _translUsernameController.text.trim(),
+      password: _translPasswordController.text,
+    );
   }
 
   @override

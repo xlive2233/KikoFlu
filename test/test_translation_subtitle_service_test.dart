@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -186,30 +185,176 @@ void main() {
     expect(client.requests.last.uri.toString(), 'https://media.example.test/sub.srt');
   });
 
-  test('服务端失败时静默返回空，不抛异常', () async {
+  test('HTTP 500 归类为服务端错误并抛出', () async {
     final client = FakeHttpClient(<TranscriptionHttpResponse>[
       _jsonResponse(500, const <String, dynamic>{'error': 'failed'}),
     ]);
     final service = TranslationSubtitleService(client: client);
 
-    final subtitle = await service.generate(
-      track: _track(),
-      settings: _settings(),
-      sourceHeaders: _sourceHeaders(),
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>()
+            .having((e) => e.reason, 'reason', '服务端错误')
+            .having((e) => e.statusCode, 'statusCode', 500),
+      ),
     );
-    expect(subtitle, isNull);
   });
 
-  test('网络异常时静默降级', () async {
+  test('401 归类为认证失败', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(401, const <String, dynamic>{'error': 'unauthorized'}),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>()
+            .having((e) => e.reason, 'reason', '认证失败')
+            .having((e) => e.statusCode, 'statusCode', 401),
+      ),
+    );
+  });
+
+  test('网络异常归类为连接失败', () async {
     final service = TranslationSubtitleService(client: ThrowingHttpClient());
 
-    final subtitle = await service.generate(
-      track: _track(),
-      settings: _settings(),
-      sourceHeaders: _sourceHeaders(),
-      isAlive: () => true,
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+        isAlive: () => true,
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>()
+            .having((e) => e.reason, 'reason', '网络连接失败'),
+      ),
     );
-    expect(subtitle, isNull);
+  });
+
+  test('完成结果为空时归类为解析失败', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{
+        'status': 'completed',
+        'results': <dynamic>[],
+      }),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>()
+            .having((e) => e.reason, 'reason', '解析失败'),
+      ),
+    );
+  });
+
+  test('失败任务归类为任务失败', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{'status': 'failed'}),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>().having((e) => e.reason, 'reason', '任务失败'),
+      ),
+    );
+  });
+
+  test('未知任务状态归类为任务失败', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{'status': 'mystery'}),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>().having((e) => e.reason, 'reason', '任务失败'),
+      ),
+    );
+  });
+
+  test('等待超时归类为超时', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{'status': 'running'}),
+    ]);
+    final service = TranslationSubtitleService(
+      client: client,
+      pollInterval: Duration.zero,
+      timeout: Duration.zero,
+    );
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>().having((e) => e.reason, 'reason', '超时'),
+      ),
+    );
+  });
+
+  test('空字幕内容归类为解析失败', () async {
+    final client = FakeHttpClient(<TranscriptionHttpResponse>[
+      _jsonResponse(201, const <String, dynamic>{'job_id': 'job-1'}),
+      _jsonResponse(200, const <String, dynamic>{
+        'status': 'completed',
+        'results': <dynamic>[
+          <String, dynamic>{
+            'status': 'done',
+            'download_urls': ['/api/v1/jobs/job-1/files/0'],
+          },
+        ],
+      }),
+      TranscriptionHttpResponse(
+        statusCode: 200,
+        bodyBytes: Uint8List.fromList(utf8.encode('')),
+      ),
+    ]);
+    final service = TranslationSubtitleService(client: client);
+
+    await expectLater(
+      service.generate(
+        track: _track(),
+        settings: _settings(),
+        sourceHeaders: _sourceHeaders(),
+      ),
+      throwsA(
+        isA<TranslationSubtitleException>().having((e) => e.reason, 'reason', '解析失败'),
+      ),
+    );
   });
 
   test('代际已失效时不继续请求并返回空', () async {

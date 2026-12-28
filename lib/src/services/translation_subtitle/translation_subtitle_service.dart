@@ -22,6 +22,22 @@ class GeneratedSubtitle {
   final List<LyricLine> lines;
 }
 
+class TranslationSubtitleException implements Exception {
+  const TranslationSubtitleException(
+    this.reason, {
+    this.statusCode,
+    this.message,
+  });
+
+  final String reason;
+  final int? statusCode;
+  final String? message;
+
+  @override
+  String toString() =>
+      'TranslationSubtitleException(reason: $reason, statusCode: $statusCode, message: $message)';
+}
+
 abstract class TranslationSubtitleServiceBase {
   Future<GeneratedSubtitle?> generate({
     required AudioTrack track,
@@ -74,7 +90,7 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
         body: jobBody,
       ));
       if (submitResponse.statusCode < 200 || submitResponse.statusCode >= 300) {
-        return null;
+        throw _httpException(submitResponse.statusCode, "提交字幕任务失败");
       }
       if (!stillAlive()) return null;
 
@@ -92,7 +108,7 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
           headers: _authHeaders(settings),
         ));
         if (statusResponse.statusCode < 200 || statusResponse.statusCode >= 300) {
-          return null;
+          throw _httpException(statusResponse.statusCode, "查询字幕任务状态失败");
         }
         final statusBody = statusResponse.jsonBody;
         final status = statusBody["status"]?.toString() ?? "";
@@ -100,11 +116,18 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
           completedBody = statusBody;
           break;
         }
-        if (_failedStatuses.contains(status) || status == "paused") return null;
-        if (!_activeStatuses.contains(status)) return null;
+        if (_failedStatuses.contains(status) || status == "paused") {
+          throw const TranslationSubtitleException("任务失败", message: "字幕任务未成功完成");
+        }
+        if (!_activeStatuses.contains(status)) {
+          throw TranslationSubtitleException("任务失败", message: "未知字幕任务状态: $status");
+        }
         await Future<void>.delayed(pollInterval);
       }
-      if (completedBody == null || !stillAlive()) return null;
+      if (completedBody == null) {
+        throw const TranslationSubtitleException("超时", message: "字幕任务等待超时");
+      }
+      if (!stillAlive()) return null;
 
       final subtitle = await _downloadFirstLyric(
         baseUrl: settings.normalizedBaseUrl,
@@ -113,10 +136,27 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
       );
       if (!stillAlive()) return null;
       return subtitle;
-    } catch (_) {
-      // 服务不可用、认证失败、超时或解析失败均静默降级回原无字幕流程。
-      return null;
+    } catch (error) {
+      if (error is TranslationSubtitleException) rethrow;
+      if (error is FormatException) {
+        throw const TranslationSubtitleException("解析失败", message: "字幕内容格式无法解析");
+      }
+      final isTimeout = error is TimeoutException ||
+          error.toString().contains("TimeoutException");
+      throw TranslationSubtitleException(
+        isTimeout ? "超时" : "网络连接失败",
+        message: error.toString(),
+      );
     }
+  }
+
+  TranslationSubtitleException _httpException(int statusCode, String fallback) {
+    final reason = statusCode == 401 ? "认证失败" : "服务端错误";
+    return TranslationSubtitleException(
+      reason,
+      statusCode: statusCode,
+      message: fallback,
+    );
   }
 
   Map<String, String> _authHeaders(TranscriptionSubtitleSettings settings) {
@@ -210,7 +250,9 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
     required Map<String, dynamic> body,
   }) async {
     final results = body["results"];
-    if (results is! List) return null;
+    if (results is! List) {
+      throw const TranslationSubtitleException("解析失败", message: "响应中没有字幕结果");
+    }
     for (final raw in results) {
       if (raw is! Map<String, dynamic>) continue;
       if (raw["status"] != "done") continue;
@@ -227,17 +269,21 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
         uri: _resolve(baseUrl, lyricUrl),
         headers: _authHeaders(settings),
       ));
-      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw _httpException(response.statusCode, "下载字幕文件失败");
+      }
       final content = utf8.decode(response.bodyBytes, allowMalformed: true);
       final lines = LyricParser.parse(content);
-      if (lines.isEmpty) return null;
+      if (lines.isEmpty) {
+        throw const TranslationSubtitleException("解析失败", message: "字幕内容解析后为空");
+      }
       return GeneratedSubtitle(
         content: content,
         fileName: Uri.parse(lyricUrl).pathSegments.last,
         lines: lines,
       );
     }
-    return null;
+    throw const TranslationSubtitleException("解析失败", message: "未找到可下载的字幕结果");
   }
 
   bool _isLyricUrl(String url) {

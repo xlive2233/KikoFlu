@@ -7,6 +7,7 @@ import 'package:kikoeru_flutter/src/models/lyric/lyric_line.dart';
 import 'package:kikoeru_flutter/src/providers/audio_provider.dart';
 import 'package:kikoeru_flutter/src/providers/lyric_provider.dart';
 import 'package:kikoeru_flutter/src/providers/translation_subtitle_coordinator.dart';
+import 'package:kikoeru_flutter/src/services/log_service.dart';
 import 'package:kikoeru_flutter/src/providers/transcription_subtitle_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/translation_subtitle/translation_subtitle_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class MockTranslationService implements TranslationSubtitleServiceBase {
   final List<AudioTrack> submitted = <AudioTrack>[];
   GeneratedSubtitle? result;
+  Object? error;
   Completer<GeneratedSubtitle?>? pending;
 
   @override
@@ -24,6 +26,7 @@ class MockTranslationService implements TranslationSubtitleServiceBase {
     bool Function()? isAlive,
   }) async {
     submitted.add(track);
+    if (error != null) throw error!;
     if (pending != null) return pending!.future;
     return result;
   }
@@ -112,6 +115,74 @@ void main() {
 
     expect(mock.submitted, isEmpty);
     expect(container.read(lyricControllerProvider).lyrics, isEmpty);
+  });
+
+  test('配置不完整时显示未启动提示且不提交任务', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService();
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+
+    final track = _track('track-1');
+    final coordinator = container.read(translationSubtitleCoordinatorProvider.notifier);
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(mock.submitted, isEmpty);
+    expect(coordinator.state.busy, isFalse);
+    expect(coordinator.state.errorMessage, contains('自动翻译未启动'));
+    final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
+    expect(logs, contains('自动翻译未启动'));
+    expect(logs, isNot(contains('demo-password')));
+  });
+
+  test('服务异常时保留失败原因提示', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService()
+      ..error = const TranslationSubtitleException('网络连接失败');
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+
+    final settings = container.read(transcriptionSubtitleSettingsProvider.notifier);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await settings.setEnabled(true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await settings.updateConnection(
+      baseUrl: 'http://transl.example:2370/kikoeta/',
+      username: 'demo-user',
+      password: 'demo-password',
+    );
+
+    final track = _track('track-1');
+    final coordinator = container.read(translationSubtitleCoordinatorProvider.notifier);
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(mock.submitted.single.id, 'track-1');
+    expect(coordinator.state.busy, isFalse);
+    expect(coordinator.state.errorMessage, '网络连接失败，请检查服务地址');
+    final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
+    expect(logs, contains('生成失败'));
+    expect(logs, isNot(contains('demo-password')));
+    expect(logs, isNot(contains('transl.example')));
   });
 
   test('切曲后旧任务代际被取消，协调器回到空闲状态', () async {

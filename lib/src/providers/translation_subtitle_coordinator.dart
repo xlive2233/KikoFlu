@@ -3,6 +3,7 @@ import "dart:async";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 
 import "../models/audio_track.dart";
+import "../services/log_service.dart";
 import "../services/storage_service.dart";
 import "../services/translation_subtitle/translation_subtitle_service.dart";
 import "audio_provider.dart";
@@ -15,16 +16,19 @@ class TranslationSubtitleState {
     required this.busy,
     this.message,
     this.trackId,
+    this.errorMessage,
   });
 
   const TranslationSubtitleState.idle()
       : busy = false,
         message = null,
-        trackId = null;
+        trackId = null,
+        errorMessage = null;
 
   final bool busy;
   final String? message;
   final String? trackId;
+  final String? errorMessage;
 }
 
 class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleState> {
@@ -36,24 +40,48 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
   }
 
   final Ref _ref;
+  final LogService _log = LogService.instance;
   String? _activeTrackKey;
   int _serial = 0;
+  Timer? _errorTimer;
+
+  @override
+  void dispose() {
+    _errorTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> startFor(AudioTrack track) async {
     final settings = _ref.read(transcriptionSubtitleSettingsProvider);
     if (!settings.canSubmit) {
-      state = const TranslationSubtitleState.idle();
+      final missing = _missingSettingReason(settings);
+      _log.captureOutput(
+        '[TranslationSubtitle] 自动翻译未启动: title="${_safeTitle(track)}", '
+        'workId=${track.workId ?? '-'}, reason=$missing',
+      );
+      state = TranslationSubtitleState(
+        busy: false,
+        message: null,
+        trackId: track.id,
+        errorMessage: "自动翻译未启动：开关/地址/用户名/密码不完整",
+      );
+      _scheduleErrorClear();
       return;
     }
 
     final trackKey = _trackKey(track);
     if (_activeTrackKey == trackKey && state.busy) return;
 
+    _errorTimer?.cancel();
     final serial = ++_serial;
     _activeTrackKey = trackKey;
+    _log.captureOutput(
+      '[TranslationSubtitle] 开始生成字幕: title="${_safeTitle(track)}", '
+      'workId=${track.workId ?? '-'}',
+    );
     state = TranslationSubtitleState(
       busy: true,
-      message: "正在生成字幕：听写/翻译中",
+      message: "正在生成字幕：听写/翻译中…",
       trackId: track.id,
     );
 
@@ -79,6 +107,7 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
         isAlive: alive,
       );
       if (!alive() || subtitle == null) {
+        _errorTimer?.cancel();
         state = const TranslationSubtitleState.idle();
         return;
       }
@@ -86,13 +115,28 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
         track: track,
         subtitle: subtitle,
       );
+      _errorTimer?.cancel();
       state = const TranslationSubtitleState.idle();
-    } catch (_) {
-      state = const TranslationSubtitleState.idle();
+    } catch (error) {
+      final exception = error is TranslationSubtitleException ? error : null;
+      final reason = exception?.reason ?? "字幕生成失败";
+      final statusCode = exception?.statusCode;
+      _log.captureOutput(
+        '[TranslationSubtitle] 生成失败: title="${_safeTitle(track)}", '
+        'workId=${track.workId ?? '-'}, reason=$reason, status=${statusCode ?? '-'}',
+      );
+      state = TranslationSubtitleState(
+        busy: false,
+        message: null,
+        trackId: track.id,
+        errorMessage: _displayReason(reason, statusCode),
+      );
+      _scheduleErrorClear();
     }
   }
 
   void cancelForTrack(AudioTrack? track) {
+    _errorTimer?.cancel();
     if (track == null) {
       _serial++;
       _activeTrackKey = null;
@@ -105,6 +149,49 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
       state = const TranslationSubtitleState.idle();
     }
   }
+
+  void _scheduleErrorClear() {
+    _errorTimer?.cancel();
+    _errorTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      state = TranslationSubtitleState(
+        busy: false,
+        message: null,
+        trackId: state.trackId,
+        errorMessage: null,
+      );
+    });
+  }
+
+  String _missingSettingReason(TranscriptionSubtitleSettings settings) {
+    if (!settings.enabled) return "开关未开启";
+    if (!settings.hasValidEndpoint) return "服务地址不完整";
+    if (settings.username.trim().isEmpty) return "用户名不完整";
+    if (settings.password.isEmpty) return "密码不完整";
+    return "连接信息不完整";
+  }
+
+  String _displayReason(String reason, int? statusCode) {
+    switch (reason) {
+      case "认证失败":
+        return "认证失败，请检查用户名或密码";
+      case "服务端错误":
+        return statusCode == null ? "字幕服务错误" : "字幕服务错误（HTTP $statusCode）";
+      case "任务失败":
+        return "字幕任务失败";
+      case "超时":
+        return "字幕生成超时";
+      case "解析失败":
+        return "未生成可用字幕";
+      case "网络连接失败":
+        return "网络连接失败，请检查服务地址";
+      default:
+        return "字幕生成失败";
+    }
+  }
+
+  String _safeTitle(AudioTrack track) =>
+      track.title.trim().replaceAll(RegExp(r'[\r\n"]'), ' ');
 
   Map<String, String> _sourceHeaders(AuthState auth) {
     final headers = <String, String>{};
