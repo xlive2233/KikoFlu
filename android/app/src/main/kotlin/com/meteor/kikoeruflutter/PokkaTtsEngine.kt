@@ -426,27 +426,47 @@ class PokkaTtsEngine(
 
     private fun cacheKey(voiceKey: String, text: String): String = "$voiceKey\u0000$text"
 
-    private fun dispatchStarted(utteranceId: String, token: Long) {
+    private fun dispatchStarted(session: PlaybackSession) {
+        val token = session.token
         if (token != speechToken.get()) return
+        val utteranceId = session.utteranceId
         mainHandler.post {
-            channel.invokeMethod("onUtteranceStarted", mapOf("utteranceId" to utteranceId))
+            // 投递到主线程后再次校验：令牌未变、会话未取消、仍是当前会话、utteranceId 一致；
+            // 旧会话的延迟回调不得触发 Started，也不得提前开始下一段。
+            if (token == speechToken.get() && !session.cancelled &&
+                currentSession === session && session.utteranceId == utteranceId
+            ) {
+                channel.invokeMethod("onUtteranceStarted", mapOf("utteranceId" to utteranceId))
+            }
         }
     }
 
-    private fun dispatchDone(utteranceId: String, token: Long) {
+    private fun dispatchDone(session: PlaybackSession) {
+        val token = session.token
         if (token != speechToken.get()) return
+        val utteranceId = session.utteranceId
         mainHandler.post {
-            channel.invokeMethod("onUtteranceDone", mapOf("utteranceId" to utteranceId))
+            if (token == speechToken.get() && !session.cancelled &&
+                currentSession === session && session.utteranceId == utteranceId
+            ) {
+                channel.invokeMethod("onUtteranceDone", mapOf("utteranceId" to utteranceId))
+            }
         }
     }
 
-    private fun dispatchError(utteranceId: String, token: Long, message: String) {
+    private fun dispatchError(session: PlaybackSession, message: String) {
+        val token = session.token
         if (token != speechToken.get()) return
+        val utteranceId = session.utteranceId
         mainHandler.post {
-            channel.invokeMethod(
-                "onUtteranceError",
-                mapOf("utteranceId" to utteranceId, "message" to message),
-            )
+            if (token == speechToken.get() && !session.cancelled &&
+                currentSession === session && session.utteranceId == utteranceId
+            ) {
+                channel.invokeMethod(
+                    "onUtteranceError",
+                    mapOf("utteranceId" to utteranceId, "message" to message),
+                )
+            }
         }
     }
 
@@ -484,9 +504,11 @@ class PokkaTtsEngine(
         fun cancel() {
             if (cancelled) return
             cancelled = true
-            // 取消时清空事件队列中的旧尾音片段，旧会话残留 PCM 不得写入新会话播放器；
-            // 再 flush/清空 AudioTrack，避免旧尾音被新会话回放。
+            // 先清空事件队列中的旧尾音片段（旧会话残留 PCM 不得写入新会话播放器），
+            // 再 offer 一个 End 唤醒阻塞在 events.take() 的播放线程，使其退出循环并在
+            // finally 中释放 AudioTrack；旧尾音不会被回放。
             events.clear()
+            events.offer(PlaybackEvent.End)
             val current = track
             if (current != null) {
                 try {
@@ -505,14 +527,14 @@ class PokkaTtsEngine(
                     when (event) {
                         is PlaybackEvent.Chunk -> {
                             if (!ensureTrack()) {
-                                if (!cancelled) dispatchError(utteranceId, token, "无法创建音频播放器")
+                                if (!cancelled) dispatchError(this@PlaybackSession, "无法创建音频播放器")
                                 break
                             }
                             if (!started) {
                                 started = true
                                 val audioTrack = track ?: break
                                 audioTrack.play()
-                                dispatchStarted(utteranceId, token)
+                                dispatchStarted(this@PlaybackSession)
                             }
                             val pcm = floatToPcm16(event.samples)
                             var offset = 0
@@ -526,7 +548,7 @@ class PokkaTtsEngine(
                                 ) ?: -1
                                 if (written <= 0) {
                                     if (!cancelled) {
-                                        dispatchError(utteranceId, token, "音频输出中断")
+                                        dispatchError(this@PlaybackSession, "音频输出中断")
                                     }
                                     cancelled = true
                                     break
@@ -539,17 +561,17 @@ class PokkaTtsEngine(
                         is PlaybackEvent.End -> {
                             if (!cancelled) {
                                 if (!started) {
-                                    dispatchError(utteranceId, token, "本地合成结果为空")
+                                    dispatchError(this@PlaybackSession, "本地合成结果为空")
                                 } else {
                                     drainPlayback()
-                                    if (!cancelled) dispatchDone(utteranceId, token)
+                                    if (!cancelled) dispatchDone(this@PlaybackSession)
                                 }
                             }
                             break
                         }
 
                         is PlaybackEvent.Fail -> {
-                            if (!cancelled) dispatchError(utteranceId, token, event.message)
+                            if (!cancelled) dispatchError(this@PlaybackSession, event.message)
                             break
                         }
                     }
@@ -557,7 +579,7 @@ class PokkaTtsEngine(
             } catch (error: Throwable) {
                 Log.e(TAG, "本地配音播放线程异常", error)
                 if (!cancelled) {
-                    dispatchError(utteranceId, token, error.message ?: "本地配音播放失败")
+                    dispatchError(this@PlaybackSession, error.message ?: "本地配音播放失败")
                 }
             } finally {
                 releaseTrack()

@@ -711,4 +711,53 @@ void main() {
     expect(duckValues, isEmpty);
     expect(restoreCalls, 1);
   });
+
+  testWidgets('seek/切歌后旧 utteranceId 的 Started/Done/Error 不回填、不提前触发完成', (tester) async {
+    final player = _FakePlayer();
+    final engine = _FakeLocalEngine();
+    final errors = <String>[];
+    var restoreCalls = 0;
+
+    final controller = DubbingController(
+      player: player,
+      localEngine: engine,
+      duckOriginalVolume: (_) {},
+      restoreOriginalVolume: () => restoreCalls++,
+      onFatalError: errors.add,
+    );
+
+    controller.onTrackChanged('h1', _track(id: 't1', hash: 'h1'));
+    controller.onLyricsChanged([_line('旧曲第一句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 1000));
+    controller.updateSettings(_localSettings());
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.synthesizing);
+
+    final oldId = engine.utteranceIds.last;
+    final oldSegment = controller.state.segmentId;
+
+    // 切到新音频：旧会话被停止，新段进入合成。
+    controller.onTrackChanged('h2', _track(id: 't2', hash: 'h2'));
+    controller.onLyricsChanged([_line('新曲第一句', 0, 4000)], null, true);
+    controller.onPosition(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(controller.state.status, DubbingStatus.synthesizing);
+    final newId = engine.utteranceIds.last;
+    expect(newId, isNot(equals(oldId)));
+
+    // 旧会话延迟到达的 Started/Done/Error 全部与当前段 utteranceId 不匹配，应被丢弃：
+    // 不得回填旧段、不得提前把当前段置为 idle、不得触发失败状态。
+    engine.emitStarted(oldId);
+    await tester.pump();
+    engine.emitDone(oldId);
+    await tester.pump();
+    engine.emitError(oldId, '旧会话残留错误');
+    await tester.pump();
+
+    expect(controller.state.status, DubbingStatus.synthesizing);
+    expect(controller.state.segmentId, newId);
+    expect(controller.state.segmentId, isNot(equals(oldSegment)));
+    expect(controller.state.errorMessage, isNull);
+    expect(errors, isEmpty);
+  });
 }

@@ -978,9 +978,9 @@ class DubbingController extends StateNotifier<DubbingState> {
   void _onLocalEvent(LocalUtteranceEvent event) {
     if (_disposed || !_useLocal || !_localSessionActive || !_isEnabled) return;
     if (_localVoice == null) return;
-    // 回调必须属于当前本地会话令牌；seek/切歌/停止后旧令牌的延迟回调直接丢弃，
-    // 不回填旧段落、不提前触发下一段的完成状态。
-    if (!_isLocalTokenValid(_localSessionToken)) return;
+    // 旧事件防护分两层：① Kotlin 会话内已二次校验令牌 / !cancelled / currentSession 一致 /
+    // utteranceId；② 这里用 utteranceId 与当前段 _activeSegmentId 严格相等守卫，不匹配的
+    // 旧 Started/Done/Error 直接丢弃，不回填旧段落、不提前触发下一段完成状态。
     if (event is LocalUtteranceStarted) {
       if (event.utteranceId == _activeSegmentId &&
           state.status == DubbingStatus.synthesizing) {
