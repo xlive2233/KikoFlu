@@ -38,9 +38,9 @@ class MainActivity : AudioServiceActivity() {
             context = this,
             messenger = flutterEngine.dartExecutor.binaryMessenger
         )
-        pokkaTtsEngine = PokkaTtsEngine(
-            context = this,
-            messenger = flutterEngine.dartExecutor.binaryMessenger
+        pokkaTtsEngine = PokkaTtsEngine.attach(
+            this,
+            flutterEngine.dartExecutor.binaryMessenger
         )
         subtitleDirectoryPicker = SubtitleDirectoryPicker(
             activity = this,
@@ -121,7 +121,9 @@ class MainActivity : AudioServiceActivity() {
         audioHapticsBridge = null
         audioSliceBridge?.dispose()
         audioSliceBridge = null
-        pokkaTtsEngine?.dispose()
+        // 共享缓存引擎生命周期下不能 dispose/清空 Pokka 通道 handler；只停播当前句，
+        // 共享实例与已加载模型在 Activity 重建后由 attach 复用。
+        pokkaTtsEngine?.stop()
         pokkaTtsEngine = null
         subtitleDirectoryPicker?.dispose()
         subtitleDirectoryPicker = null

@@ -7,3 +7,7 @@
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+
+# Pokka TTS 通道注册入口（共享引擎 attach / MethodCallHandler）不被 R8 裁剪或改名。
+-keep class com.meteor.kikoeruflutter.MainActivity { *; }
+-keep class com.meteor.kikoeruflutter.PokkaTtsEngine { *; }

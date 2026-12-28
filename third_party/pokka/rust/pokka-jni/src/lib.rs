@@ -16,10 +16,7 @@ use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use pokka_core::mimi::MimiEncoder;
-use pokka_core::{
-    default_chunk_max_steps, short_chunk_silence_samples, GenParams, PokkaFrontend,
-    PokkaModel, SilenceStopMonitor, StreamSilenceTrimmer,
-};
+use pokka_core::{default_chunk_max_steps, GenParams, PokkaFrontend, PokkaModel};
 
 /// 全局引擎：模型、文本前端与懒加载的 Mimi 说话人编码器。
 struct Engine {
@@ -315,20 +312,6 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
         } else {
             chunks.into_iter().map(|(text, _)| text).collect()
         };
-        // 内置最优默认生成参数（不暴露给用户设置，无持久化）：
-        // - temp 0.25、eos_threshold -4.0、steps_after_eos 2、min_steps_before_eos 6、
-        //   chunk_frames 4、seed 470 沿用 core 默认；
-        // - max_steps 不再固定 300（约 24 秒）：在 core 按 token 缩放的基础上再取一个
-        //   更紧的线性上限 min(default_chunk_max_steps(n), n*2+12 clamp(32,300))，
-        //   70 token ≈ 152 步（约 12s）、40 token ≈ 92 步（约 7s），长段仍留余量；
-        //   既显著压低尾音重复拖长，又不截断正常长度的句子；
-        // - SilenceStopMonitor：所有分段都启用保守静音停止——单分句短句 400ms，
-        //   其余分段（含合并段/长句）800ms；命中后真正停止流生成（回调返回 false），
-        //   而不是只丢弃后续音频继续跑满步数；
-        // - StreamSilenceTrimmer：去前导死音、裁掉尾部挂起静音（保留正常尾音与淡入淡出）。
-        const SHORT_SILENCE_SAMPLES: usize = 9_600; // 400ms @24kHz
-        const LONG_SILENCE_SAMPLES: usize = 19_200; // 800ms @24kHz
-        let base_params = GenParams::default();
         let mut total_steps: usize = 0;
         let mut cancelled = false;
         let mut callback_error: Option<String> = None;
@@ -342,29 +325,12 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
                 continue;
             }
             let token_count = tokens.len();
-            // 收紧本段最大步数：core token 缩放值与线性上限取较小者。
-            let linear_cap = token_count
-                .saturating_mul(2)
-                .saturating_add(12)
-                .clamp(32, 300);
-            let mut params = base_params.clone();
-            params.max_steps = default_chunk_max_steps(token_count).min(linear_cap);
-
-            // 单分句短句用 400ms 静音阈值；其余分段（合并段/长句/多逗号句）用 800ms，
-            // 避免自然句内停顿被误截。所有分段都挂载监控，覆盖长中文字幕与合并段。
-            let silence_limit = match short_chunk_silence_samples(&segment, token_count) {
-                Some(_) => SHORT_SILENCE_SAMPLES,
-                None => LONG_SILENCE_SAMPLES,
-            };
-            let mut silence_monitor = Some(SilenceStopMonitor::new(silence_limit));
-            // 每段独立的流式静音裁剪器；fade 5ms（120 samples @24kHz）避免边界爆音。
-            let mut trimmer = StreamSilenceTrimmer::new(120);
-
+            // 保守兜底：仅按本段 token 数收紧最大步数（core helper，内部 clamp 32..300）；
+            // 不挂载静音停止监控、不做样本裁剪或提前停流，正常句中停顿与句长不受触发式截断影响。
+            let mut params = GenParams::default();
+            params.max_steps = default_chunk_max_steps(token_count);
             let mut last_error: Option<String> = None;
             let mut segment_cancelled = false;
-            // 静音监控命中与 Kotlin 主动取消是两回事：命中静音停止流但不算会话取消，
-            // 段尾仍正常 flush trimmer 尾垫，并继续处理后续分段。
-            let mut silence_stopped = false;
             let stats = engine.model.stream_until(
                 &tokens,
                 &latents,
@@ -375,55 +341,9 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
                     if pcm.is_empty() {
                         return true;
                     }
-                    // 静音停止监控：命中阈值时只保留命中位置之前的样本；命中后令流回调
-                    // 返回 false 真正停止生成（不再继续跑满 max_steps），但不标记会话取消。
-                    let (pcm_out, silence_hit) = match silence_monitor.as_mut() {
-                        Some(monitor) => match monitor.check(pcm) {
-                            Some(keep_len) => {
-                                let keep = keep_len.min(pcm.len());
-                                (&pcm[..keep], true)
-                            }
-                            None => (pcm, false),
-                        },
-                        None => (pcm, false),
-                    };
-                    if silence_hit {
-                        silence_stopped = true;
-                    }
-                    // 流式裁剪：先压入裁剪器，再把可输出块交给回调；段尾由 finish() flush。
-                    let emitted = match trimmer.push(pcm_out) {
-                        Some(out) => out,
-                        None => Vec::new(),
-                    };
-                    // 静音命中时即使本块已无保留样本，也要停止流；否则把裁剪结果交给回调。
-                    if silence_hit {
-                        if !emitted.is_empty() {
-                            match env.new_float_array(emitted.len() as i32) {
-                                Ok(array) => {
-                                    if env.set_float_array_region(&array, 0, &emitted).is_ok() {
-                                        let array_obj = JObject::from(array);
-                                        let _ = env.call_method(
-                                            &callback,
-                                            "onNativeChunk",
-                                            "([F)Z",
-                                            &[JValue::Object(&array_obj)],
-                                        );
-                                        let _ = env.delete_local_ref(array_obj);
-                                    } else {
-                                        let _ = env.delete_local_ref(array);
-                                    }
-                                }
-                                Err(_) => {}
-                            }
-                        }
-                        return false;
-                    }
-                    if emitted.is_empty() {
-                        return true;
-                    }
-                    match env.new_float_array(emitted.len() as i32) {
+                    match env.new_float_array(pcm.len() as i32) {
                         Ok(array) => {
-                            if let Err(error) = env.set_float_array_region(&array, 0, &emitted) {
+                            if let Err(error) = env.set_float_array_region(&array, 0, pcm) {
                                 // 失败路径也必须释放本次分配创建的局部引用。
                                 let _ = env.delete_local_ref(JObject::from(array));
                                 last_error = Some(format!("返回合成音频块失败：{error}"));
@@ -478,29 +398,6 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
                     }
                 },
             );
-            // 段尾 flush 裁剪器残留尾部静音（保留 50ms 尾垫 + 淡出）；静音停止命中不属于
-            // 会话取消，因此同样正常 flush 尾垫，仅 Kotlin 主动取消（segment_cancelled）才跳过。
-            if let Some(tail) = trimmer.finish() {
-                if !tail.is_empty() && !segment_cancelled && !cancelled {
-                    match env.new_float_array(tail.len() as i32) {
-                        Ok(array) => {
-                            if env.set_float_array_region(&array, 0, &tail).is_ok() {
-                                let array_obj = JObject::from(array);
-                                let _ = env.call_method(
-                                    &callback,
-                                    "onNativeChunk",
-                                    "([F)Z",
-                                    &[JValue::Object(&array_obj)],
-                                );
-                                let _ = env.delete_local_ref(array_obj);
-                            } else {
-                                let _ = env.delete_local_ref(array);
-                            }
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
             total_steps += stats.steps;
             if let Some(error) = last_error {
                 if env.exception_check().unwrap_or(false) {
@@ -513,8 +410,7 @@ pub extern "system" fn Java_com_meteor_kikoeruflutter_PokkaNative_nativeSpeak<'l
             if segment_cancelled {
                 cancelled = true;
             }
-            // 静音停止命中（silence_stopped）不是错误：段尾已 flush 保留尾垫，不计入失败。
-            if !segment_cancelled && !silence_stopped && stats.samples == 0 {
+            if !segment_cancelled && stats.samples == 0 {
                 callback_error = Some("模型没有生成有效音频".to_string());
                 break;
             }

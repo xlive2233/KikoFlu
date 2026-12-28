@@ -36,12 +36,11 @@ import kotlin.math.max
  * - `onUtteranceDone({utteranceId})`
  * - `onUtteranceError({utteranceId, message})`
  */
-class PokkaTtsEngine(
-    context: Context,
-    messenger: BinaryMessenger,
+class PokkaTtsEngine private constructor(
+    private val appContext: Context,
+    private val messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
 
-    private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val channel = MethodChannel(messenger, CHANNEL_NAME)
 
@@ -68,6 +67,7 @@ class PokkaTtsEngine(
 
     init {
         channel.setMethodCallHandler(this)
+        Log.i(TAG, "Pokka 语音通道已注册")
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -107,6 +107,7 @@ class PokkaTtsEngine(
                 }
                 mainHandler.post { result.success(true) }
             } catch (error: Throwable) {
+                Log.e(TAG, "Pokka 原生库加载失败", error)
                 mainHandler.post {
                     result.error("init_failed", error.message ?: "本地语音引擎初始化失败", null)
                 }
@@ -687,13 +688,24 @@ class PokkaTtsEngine(
         return out
     }
 
+    /** 仅在真正替换引擎或进程销毁时调用；Activity 销毁路径不应调用，以免清空共享引擎上的通道 handler。 */
     fun dispose() {
+        disposeInternal()
+    }
+
+    private fun disposeInternal() {
         disposed = true
         stopInternal()
         synchronized(lock) {
             lock.notifyAll()
         }
         channel.setMethodCallHandler(null)
+        Log.i(TAG, "Pokka 语音通道已释放")
+    }
+
+    /** 停播当前句并清空队列；不清空 MethodChannel handler，供 Activity 销毁时调用。 */
+    fun stop() {
+        stopInternal()
     }
 
     companion object {
@@ -702,5 +714,30 @@ class PokkaTtsEngine(
         private const val SAMPLE_RATE = 24_000
         private const val MAX_PREFETCH_BYTES = 16L * 1024 * 1024
         private const val MAX_PREFETCH_ITEMS = 8
+
+        @Volatile
+        private var shared: PokkaTtsEngine? = null
+        @Volatile
+        private var sharedMessenger: BinaryMessenger? = null
+
+        /**
+         * 跨 Activity 幂等挂载：AudioServiceActivity 使用 FlutterEngineCache 共享引擎，
+         * Activity 销毁/重建时 messenger 不变。同 messenger 直接复用共享实例并确保 handler
+         * 仍在；messenger 变化才清理旧实例后新建。持有 applicationContext，不绑定 Activity。
+         */
+        fun attach(context: Context, messenger: BinaryMessenger): PokkaTtsEngine {
+            synchronized(this) {
+                val existing = shared
+                if (existing != null && sharedMessenger === messenger) {
+                    existing.channel.setMethodCallHandler(existing)
+                    return existing
+                }
+                existing?.disposeInternal()
+                val engine = PokkaTtsEngine(context.applicationContext, messenger)
+                shared = engine
+                sharedMessenger = messenger
+                return engine
+            }
+        }
     }
 }

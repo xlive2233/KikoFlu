@@ -108,6 +108,30 @@ class PokkaMiniEngine implements LocalTtsEngine {
     return null;
   }
 
+  /// 通道调用统一封装：MissingPluginException（Activity 刚挂载/重建时间窗或共享通道 handler
+  /// 未就绪）短等待后重试最多 3 次；仍失败时给出可操作提示，不再误导为“安装包缺少引擎”，
+  /// 也不与模型下载失败混淆。PlatformException（含原生库加载失败 init_failed）照常向上映射。
+  Future<T?> _invokePlatform<T>(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await _channel.invokeMethod<T>(method, arguments);
+      } on MissingPluginException catch (error) {
+        lastError = error;
+        if (attempt < 2) {
+          await Future.delayed(const Duration(milliseconds: 200));
+        }
+      }
+    }
+    throw LocalTtsException(
+      '本地语音引擎通道未注册，请完全退出并重新打开 App 后重试',
+      cause: lastError,
+    );
+  }
+
   @override
   Future<void> ensureReady({LocalProgressCallback? onProgress}) {
     if (_engineReady) {
@@ -138,7 +162,7 @@ class PokkaMiniEngine implements LocalTtsEngine {
     if (_engineReady && _bundlePath == bundle.path) return;
     onProgress?.call(0.97, '正在加载本地语音引擎…');
     try {
-      await _channel.invokeMethod<dynamic>('initEngine', <String, Object?>{
+      await _invokePlatform<dynamic>('initEngine', <String, Object?>{
         'bundleDir': bundle.path,
       });
     } on PlatformException catch (error) {
@@ -146,8 +170,6 @@ class PokkaMiniEngine implements LocalTtsEngine {
         '本地语音引擎初始化失败：${error.message ?? error.code}',
         cause: error,
       );
-    } on MissingPluginException catch (error) {
-      throw LocalTtsException('当前安装包未包含本地语音引擎', cause: error);
     }
     _engineReady = true;
     _bundlePath = bundle.path;
@@ -157,7 +179,7 @@ class PokkaMiniEngine implements LocalTtsEngine {
   Future<Uint8List> encodeVoice(Float32List samples) async {
     await ensureReady();
     try {
-      final raw = await _channel.invokeMethod<dynamic>(
+      final raw = await _invokePlatform<dynamic>(
         'encodeVoice',
         <String, Object?>{
           'samples': samples.buffer.asUint8List(
@@ -172,8 +194,6 @@ class PokkaMiniEngine implements LocalTtsEngine {
         '本地克隆音色失败：${error.message ?? error.code}',
         cause: error,
       );
-    } on MissingPluginException catch (error) {
-      throw LocalTtsException('当前安装包未包含本地语音引擎', cause: error);
     }
   }
 
@@ -203,7 +223,7 @@ class PokkaMiniEngine implements LocalTtsEngine {
       throw LocalTtsException('本地语音引擎尚未就绪');
     }
     try {
-      await _channel.invokeMethod<dynamic>('speak', <String, Object?>{
+      await _invokePlatform<dynamic>('speak', <String, Object?>{
         'text': text,
         'language': language,
         'voiceBytes': voice.voiceBytes,
@@ -216,8 +236,6 @@ class PokkaMiniEngine implements LocalTtsEngine {
         '本地合成启动失败：${error.message ?? error.code}',
         cause: error,
       );
-    } on MissingPluginException catch (error) {
-      throw LocalTtsException('当前安装包未包含本地语音引擎', cause: error);
     }
   }
 
