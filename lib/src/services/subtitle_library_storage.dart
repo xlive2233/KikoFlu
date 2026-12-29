@@ -1,15 +1,18 @@
 import 'dart:async';
 import 'dart:io' as io;
+import 'dart:isolate';
 
 import 'package:file/file.dart';
 import 'package:file/local.dart';
 import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 
 import 'subtitle_database.dart';
 import 'subtitle_legacy_cache.dart';
 import 'subtitle_library_access.dart';
 import 'subtitle_library_import_batch.dart';
+import 'subtitle_library_lazy_store.dart';
 import 'subtitle_library_migrator.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_storage_path_policy.dart';
@@ -30,6 +33,10 @@ class SubtitleLibraryStorage {
   final void Function(String)? log;
   static final _accessZone = Object();
   SubtitleStoragePathPolicy get policy => database.policy;
+  late final SubtitleLibraryLazyStore lazyStore = SubtitleLibraryLazyStore(
+    rootPath: rootPath,
+    fs: fs,
+  );
   SubtitleLibraryMigrator get migrator => SubtitleLibraryMigrator(
     database: database,
     rootPath: rootPath,
@@ -92,6 +99,7 @@ class SubtitleLibraryStorage {
       rootPath: rootPath,
       database: database,
       fs: fs,
+      lazyStore: lazyStore,
       log: log,
     );
     await batch.begin();
@@ -612,34 +620,140 @@ class SubtitleLibraryStorage {
     }
   }
 
+  /// 统一读取层：已有物理字幕优先读取物理文件；惰性记录按需从 SQLite
+  /// BLOB 或应用内 ZIP 条目读取，不要求预先物化字幕文件。
   Future<List<int>> readBytes(String path) => access(() async {
-    final relative = await resolve(path);
-    return fs.file(absolute(relative)).readAsBytes();
+    final relative = _relative(path);
+    absolute(relative);
+    final physical = await existingFile(relative);
+    if (physical != null) return fs.file(physical).readAsBytes();
+    final source = await database.getLazySource(relative);
+    if (source == null) {
+      throw const SubtitleStoragePathException('字幕路径不存在');
+    }
+    if (source.content != null) return source.content!;
+    if (!source.hasArchive) {
+      throw const SubtitleStoragePathException('字幕内容不可用');
+    }
+    final key = source.archiveKey!;
+    if (key.isEmpty ||
+        key.contains('/') ||
+        key.contains('\\') ||
+        key == '.' ||
+        key == '..') {
+      throw const SubtitleStoragePathException('字幕归档引用无效');
+    }
+    final archivePath = lazyStore.archivePath(key);
+    final ref = LazyArchiveRef(
+      archiveKey: key,
+      archiveEntry: source.archiveEntry ?? relative,
+      entryIndex: source.archiveEntryIndex ?? 0,
+      localOffset: source.archiveOffset!,
+      compressedSize: source.archiveCompressedSize!,
+      uncompressedSize: source.archiveUncompressedSize!,
+      crc32: source.archiveCrc32!,
+      method: source.archiveMethod!,
+    );
+    if (fs is LocalFileSystem) {
+      if (await fs.type(archivePath, followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const SubtitleStoragePathException('字幕归档文件缺失');
+      }
+      return readLazyZipEntryBytesLocal(archivePath, ref);
+    }
+    if (await fs.type(archivePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw const SubtitleStoragePathException('字幕归档文件缺失');
+    }
+    return readLazyZipEntryBytesFromArchive(
+      await fs.file(archivePath).readAsBytes(),
+      ref,
+    );
   });
+
+  /// 返回逻辑字幕路径：物理文件存在时返回物理路径，惰性索引存在时也返回
+  /// 字幕库内逻辑路径，供播放匹配和按需加载使用。
+  Future<String?> existingSubtitle(String relative) async {
+    final physical = await existingFile(relative);
+    if (physical != null) return physical;
+    try {
+      absolute(relative);
+      if (await database.hasLazySource(relative)) {
+        return absolute(relative);
+      }
+    } on SubtitleStoragePathException {
+      return null;
+    }
+    return null;
+  }
 
   Future<void> delete(String path, {bool directory = false}) =>
       access(() async {
-        final relative = await _exact(path);
-        final type = await fs.type(absolute(relative), followLinks: false);
+        String relative;
+        FileSystemEntityType type;
+        try {
+          relative = await _exact(path);
+          type = await fs.type(absolute(relative), followLinks: false);
+        } on SubtitleStoragePathException {
+          relative = _relative(path);
+          absolute(relative);
+          type = await fs.type(absolute(relative), followLinks: false);
+          final hasDb = directory
+              ? await database.containsPath(relative, directory: true)
+              : await database.hasLazySource(relative);
+          if (!hasDb) rethrow;
+        }
         if (!directory && type == FileSystemEntityType.file) {
           await fs.file(absolute(relative)).delete();
           await database.deleteByRelativePath(relative);
-        } else if (directory && type == FileSystemEntityType.directory) {
+        } else if (!directory &&
+            type != FileSystemEntityType.directory &&
+            type != FileSystemEntityType.link) {
+          final deleted = await database.deleteByRelativePath(relative);
+          if (deleted == 0) {
+            throw const SubtitleStoragePathException('文件不存在');
+          }
+        } else if (!directory) {
+          throw const SubtitleStoragePathException('不是字幕文件');
+        } else if (type == FileSystemEntityType.directory) {
+          if (await fs.type(absolute(relative), followLinks: false) ==
+              FileSystemEntityType.link) {
+            throw const SubtitleStoragePathException('不跟随符号链接');
+          }
           await fs.directory(absolute(relative)).delete(recursive: true);
           await database.deleteByRelativePathPrefix(relative);
+        } else if (type != FileSystemEntityType.link &&
+            await database.containsPath(relative, directory: true)) {
+          await database.deleteByRelativePathPrefix(relative);
         } else {
-          throw const SubtitleStoragePathException('文件不存在');
+          throw const SubtitleStoragePathException('目录不存在');
         }
       });
 
+  /// 全部删除：先在单事务/单语句清空索引，再在后台 isolate 同步批量清理
+  /// 物理字幕文件、空目录和应用内惰性归档；保留非字幕文件、音频与
+  /// `.kikoflu-*` 标记，不阻塞 UI 事件循环。
   Future<int> deleteAll() => access(() async {
-    final db = await database.database;
+    final dbDeleted = await database.deleteAllFiles();
+    await database.setMeta('path_dirty', '0');
+    int physicalDeleted;
+    if (fs is LocalFileSystem) {
+      physicalDeleted = await _deleteAllFilesInIsolate(rootPath);
+    } else {
+      physicalDeleted = await _deleteAllFilesWithFs();
+      await lazyStore.clear();
+    }
+    return dbDeleted > physicalDeleted ? dbDeleted : physicalDeleted;
+  }, maintain: false);
+
+  Future<int> _deleteAllFilesWithFs() async {
     final directories = <Directory>[];
     var deleted = 0;
     await for (final entry
         in fs.directory(rootPath).list(recursive: true, followLinks: false)) {
       final name = fs.path.basename(entry.path);
       if (name.startsWith('.kikoflu-')) continue;
+      if (entry is Link) continue;
       if (entry is Directory) {
         directories.add(entry);
         continue;
@@ -654,11 +768,9 @@ class SubtitleLibraryStorage {
         await entry.delete();
         deleted++;
       } catch (_) {
-        // 继续清理其他字幕，避免单个不可删文件留下旧索引。
+        // 继续清理其他字幕。
       }
     }
-    await db.transaction((txn) => txn.delete('subtitle_files'));
-    await database.setMeta('path_dirty', '0');
     directories.sort((a, b) => b.path.length.compareTo(a.path.length));
     for (final directory in directories) {
       try {
@@ -666,11 +778,11 @@ class SubtitleLibraryStorage {
           await directory.delete();
         }
       } catch (_) {
-        // 非空或正被使用的目录保持原样。
+        // 非空或仍在使用的目录保持原样。
       }
     }
     return deleted;
-  }, maintain: false);
+  }
 
   Future<void> rename(String path, String name) => access(() async {
     final source = await _exact(path);
@@ -707,4 +819,64 @@ class SubtitleLibraryStorage {
 
 class SubtitleWriteCancelled implements Exception {
   const SubtitleWriteCancelled();
+}
+
+Future<int> _deleteAllFilesInIsolate(String rootPath) =>
+    Isolate.run(() => _deleteAllFilesSync(rootPath));
+
+int _deleteAllFilesSync(String rootPath) {
+  final root = io.Directory(rootPath);
+  if (!root.existsSync()) return 0;
+  final directories = <io.Directory>[];
+  var deleted = 0;
+
+  void visit(io.Directory directory) {
+    List<io.FileSystemEntity> entries;
+    try {
+      entries = directory.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
+      final name = p.basename(entity.path);
+      if (name.startsWith('.kikoflu-')) continue;
+      if (entity is io.Link) continue;
+      if (entity is io.Directory) {
+        directories.add(entity);
+        visit(entity);
+      } else if (entity is io.File) {
+        if (!SubtitleLibraryRules.extensions.contains(
+          p.extension(name).toLowerCase(),
+        )) {
+          continue;
+        }
+        try {
+          entity.deleteSync();
+          deleted++;
+        } catch (_) {
+          // 单个不可删文件不阻断整批清理。
+        }
+      }
+    }
+  }
+
+  visit(root);
+  try {
+    final lazyDir = io.Directory(p.join(rootPath, lazyDirectoryName));
+    if (lazyDir.existsSync()) lazyDir.deleteSync(recursive: true);
+  } catch (_) {
+    // 惰性归档清理失败不影响索引清空，后续可重试。
+  }
+  directories.sort((a, b) => b.path.length.compareTo(a.path.length));
+  for (final directory in directories) {
+    try {
+      if (directory.existsSync() &&
+          directory.listSync(followLinks: false).isEmpty) {
+        directory.deleteSync();
+      }
+    } catch (_) {
+      // 非空或仍在使用的目录保持原样。
+    }
+  }
+  return deleted;
 }

@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:file/file.dart';
 
 import 'subtitle_database.dart';
+import 'subtitle_library_lazy_store.dart';
 import 'subtitle_storage_path_policy.dart';
 
 class _DirectoryState {
@@ -10,42 +13,46 @@ class _DirectoryState {
   final Map<String, List<String>> existingFilesByCanonical = {};
 }
 
-/// Session-scoped fast writer for folder/ZIP imports.
+/// 会话级虚目录批量导入器。
 ///
-/// It keeps a snapshot of existing directory entries and indexed paths in
-/// memory, allocates collision-free names without rescanning the whole parent
-/// directory for every file, writes files directly (no per-file temp file or
-/// fsync), and commits index rows in batches. The caller must already hold
-/// [SubtitleLibraryStorage.access]. On a fatal error the batch is left dirty
-/// so the next storage access reconciles files written before the failure.
+/// 不再逐条创建目录或写字幕物理文件：字幕内容保存为 SQLite BLOB，压缩包
+/// 条目只索引到应用内单份 ZIP 的偏移，播放/导出时按需读取。目录冲突和
+/// Kikoeru 风格同名覆盖在内存中的虚目录快照里完成，索引按事务分批写入。
+/// 调用方必须已经持有 [SubtitleLibraryStorage.access]。
 class SubtitleLibraryImportBatch {
   SubtitleLibraryImportBatch({
     required this.rootPath,
     required this.database,
     required this.fs,
+    required this.lazyStore,
     this.log,
-    this.chunkSize = 512,
+    this.chunkSize = 2048,
   });
 
   final String rootPath;
   final SubtitleDatabase database;
   final FileSystem fs;
+  final SubtitleLibraryLazyStore lazyStore;
   final void Function(String)? log;
   final int chunkSize;
 
   late final SubtitleStoragePathPolicy policy = database.policy;
   final Set<String> _dbPaths = <String>{};
   final Set<String> _createdOrTouched = <String>{};
-  final Set<String> _ensuredDirectories = <String>{};
   final Map<String, _DirectoryState> _states = <String, _DirectoryState>{};
   final List<SubtitleFileRecord> _records = <SubtitleFileRecord>[];
+  int _pendingBytes = 0;
   bool _started = false;
   bool _finished = false;
 
   Future<void> begin() async {
     if (_started) throw StateError('导入批次已经开始');
     _started = true;
-    _dbPaths.addAll(await database.getAllRelativePaths());
+    final paths = await database.getAllRelativePaths();
+    _dbPaths.addAll(paths);
+    for (final relative in paths) {
+      _seedPath(relative);
+    }
     await database.setMeta('path_dirty', '1');
   }
 
@@ -53,98 +60,71 @@ class SubtitleLibraryImportBatch {
     if (!_started || _finished) return;
     await _flush();
     await database.setMeta('path_dirty', '0');
+    await lazyStore.cleanupUnused(await database.getReferencedArchiveKeys());
     _finished = true;
   }
 
-  /// Leave `path_dirty` set; the next storage access runs reconcile and
-  /// indexes any file already published by this failed batch.
+  /// 失败时保留已落库的部分记录及其引用的归档；未引用归档在清理时删除。
   Future<void> abort() async {
     _records.clear();
+    _pendingBytes = 0;
+    try {
+      await lazyStore.cleanupUnused(await database.getReferencedArchiveKeys());
+    } catch (_) {
+      // 清理失败不影响下次导入/全部删除。
+    }
   }
 
   String _absolute(String relative) =>
       SubtitleStoragePathPolicy.existingPath(rootPath, relative, fs.path);
 
-  String _absoluteDirectory(String parent) =>
-      parent.isEmpty ? rootPath : _absolute(parent);
+  String _join(String parent, String name) =>
+      parent.isEmpty ? name : '$parent/$name';
 
-  Future<bool> _ensureDirectory(String parent, {required bool create}) async {
-    if (parent.isEmpty) {
-      if (_ensuredDirectories.add('')) {
-        final type = await fs.type(rootPath, followLinks: false);
-        if (type == FileSystemEntityType.notFound && create) {
-          await fs.directory(rootPath).create(recursive: true);
-        } else if (type == FileSystemEntityType.link ||
-            (type != FileSystemEntityType.directory &&
-                type != FileSystemEntityType.notFound)) {
-          throw const SubtitleStoragePathException('字幕库根目录不是目录');
-        }
-      }
-      return true;
-    }
-    if (_ensuredDirectories.contains(parent)) return true;
-    final parts = parent.split('/');
-    var current = '';
-    for (final part in parts) {
-      if (part.isEmpty) {
-        throw const SubtitleStoragePathException('空路径组件');
-      }
-      final next = current.isEmpty ? part : '$current/$part';
-      if (_ensuredDirectories.contains(next)) {
-        current = next;
-        continue;
-      }
-      final path = _absolute(next);
-      var type = await fs.type(path, followLinks: false);
-      if (type == FileSystemEntityType.notFound && create) {
-        await fs.directory(path).create();
-        type = await fs.type(path, followLinks: false);
-      }
-      if (type == FileSystemEntityType.notFound) return false;
-      if (type == FileSystemEntityType.link ||
-          type != FileSystemEntityType.directory) {
-        throw const SubtitleStoragePathException('字幕库中存在链接或同名文件');
-      }
-      _ensuredDirectories.add(next);
-      current = next;
-    }
-    return true;
+  void _getOrCreateState(String parent) {
+    _states.putIfAbsent(parent, () => _DirectoryState());
   }
 
-  Future<_DirectoryState> _state(String parent) async {
-    final existing = _states[parent];
-    if (existing != null) return existing;
-    if (!await _ensureDirectory(parent, create: true)) {
-      throw const SubtitleStoragePathException('字幕目录不存在');
-    }
-    final state = _DirectoryState();
-    await for (final entity
-        in fs.directory(_absoluteDirectory(parent)).list(followLinks: false)) {
-      final name = fs.path.basename(entity.path);
-      if (name.startsWith('.kikoflu-')) continue;
-      final isDirectory = entity is Directory;
-      if (isDirectory) {
-        state.directoryNames.add(name);
-        final normalized = policy.normalizeUnicode(name);
-        state.normalizedDirectories
-            .putIfAbsent(normalized, () => <String>[])
-            .add(name);
-      }
-      try {
-        final key = policy.canonicalKey(name);
-        state.canonicalKeys.add(key);
-        if (entity is File) {
+  void _recordDirectory(_DirectoryState state, String name) {
+    state.directoryNames.add(name);
+    final normalized = policy.normalizeUnicode(name);
+    state.normalizedDirectories
+        .putIfAbsent(normalized, () => <String>[])
+        .add(name);
+  }
+
+  void _seedPath(String relative) {
+    final parts = relative.split('/');
+    var parent = '';
+    for (var i = 0; i < parts.length; i++) {
+      final name = parts[i];
+      _getOrCreateState(parent);
+      final state = _states[parent]!;
+      if (i < parts.length - 1) {
+        _recordDirectory(state, name);
+        try {
+          state.canonicalKeys.add(policy.canonicalKey(name));
+        } on SubtitleStoragePathException {
+          // 旧库中的非法名称不参与新导入名称分配。
+        }
+        parent = _join(parent, name);
+      } else {
+        try {
+          final key = policy.canonicalKey(name);
+          state.canonicalKeys.add(key);
           state.existingFilesByCanonical
               .putIfAbsent(key, () => <String>[])
               .add(name);
+        } on SubtitleStoragePathException {
+          // 同上。
         }
-      } on SubtitleStoragePathException {
-        // Legacy invalid names stay physically present; valid imported names
-        // are escaped by normalizeComponent and cannot collide with them.
       }
     }
-    _states[parent] = state;
-    return state;
+  }
+
+  _DirectoryState _state(String parent) {
+    _getOrCreateState(parent);
+    return _states[parent]!;
   }
 
   void _recordEntry(
@@ -153,34 +133,21 @@ class SubtitleLibraryImportBatch {
     required bool directory,
   }) {
     if (directory) {
-      state.directoryNames.add(name);
-      final normalized = policy.normalizeUnicode(name);
-      state.normalizedDirectories
-          .putIfAbsent(normalized, () => <String>[])
-          .add(name);
+      _recordDirectory(state, name);
     }
     try {
       state.canonicalKeys.add(policy.canonicalKey(name));
     } on SubtitleStoragePathException {
-      // The generated/imported component was normalized; ignore legacy names.
+      // 生成/导入名已经过 normalizeComponent。
     }
   }
 
-  String _join(String parent, String name) =>
-      parent.isEmpty ? name : '$parent/$name';
-
-  Future<bool> _occupied(
-    _DirectoryState state,
-    String parent,
-    String candidate,
-  ) async {
+  bool _occupied(_DirectoryState state, String parent, String candidate) {
     final relative = _join(parent, candidate);
     if (state.canonicalKeys.contains(policy.canonicalKey(candidate))) {
       return true;
     }
-    if (_dbPaths.contains(relative)) return true;
-    return await fs.type(_absolute(relative), followLinks: false) !=
-        FileSystemEntityType.notFound;
+    return _dbPaths.contains(relative);
   }
 
   Future<String?> existingDirectory(String parent, String name) async {
@@ -190,8 +157,8 @@ class SubtitleLibraryImportBatch {
         name == '..') {
       return null;
     }
-    if (!await _ensureDirectory(parent, create: false)) return null;
-    final state = await _state(parent);
+    if (parent.isNotEmpty && !_states.containsKey(parent)) return null;
+    final state = _state(parent);
     if (state.directoryNames.contains(name)) {
       return _join(parent, name);
     }
@@ -206,18 +173,15 @@ class SubtitleLibraryImportBatch {
     String raw, {
     String? identity,
   }) async {
-    if (!await _ensureDirectory(parent, create: true)) {
-      throw const SubtitleStoragePathException('字幕目录不存在');
-    }
-    final state = await _state(parent);
+    final state = _state(parent);
     final name = policy.normalizeComponent(raw, sanitize: true);
     var candidate = name;
     var counter = 0;
     while (true) {
-      if (!await _occupied(state, parent, candidate)) {
+      if (!_occupied(state, parent, candidate)) {
         final relative = _join(parent, candidate);
-        await fs.directory(_absolute(relative)).create();
         _recordEntry(state, candidate, directory: true);
+        _getOrCreateState(relative);
         return relative;
       }
       counter++;
@@ -229,11 +193,8 @@ class SubtitleLibraryImportBatch {
     }
   }
 
-  /// Kikoeru-compatible overwrite: when the library already contains exactly
-  /// one file with the same canonical name in the same work folder, a later
-  /// import replaces that file in place. Duplicate names inside the same
-  /// import batch, ambiguous legacy collisions, directories or links still
-  /// fall back to the stable suffix allocation.
+  /// Kikoeru 兼容同名覆盖：同一作品/目录中已存在唯一同规范名文件时，
+  /// 后导入原地覆盖它并保留旧行 id/显示名/匹配名；同批重复仍走安全后缀。
   String? _existingOverwriteTarget(
     _DirectoryState state,
     String parent,
@@ -247,11 +208,11 @@ class SubtitleLibraryImportBatch {
     return relative;
   }
 
-  Future<({String relative, bool overwrite})> _allocateFile(
+  ({String relative, bool overwrite}) _allocateFile(
     _DirectoryState state,
     String parent,
     String raw,
-  ) async {
+  ) {
     final name = policy.normalizeComponent(raw, sanitize: true);
     final overwrite = _existingOverwriteTarget(state, parent, name);
     if (overwrite != null) {
@@ -260,7 +221,7 @@ class SubtitleLibraryImportBatch {
     var candidate = name;
     var counter = 0;
     while (true) {
-      if (!await _occupied(state, parent, candidate)) {
+      if (!_occupied(state, parent, candidate)) {
         return (relative: _join(parent, candidate), overwrite: false);
       }
       counter++;
@@ -272,12 +233,34 @@ class SubtitleLibraryImportBatch {
     }
   }
 
+  Future<void> _deletePhysicalIfPresent(String relative) async {
+    final destination = _absolute(relative);
+    try {
+      if (await fs.type(destination, followLinks: false) ==
+          FileSystemEntityType.file) {
+        await fs.file(destination).delete();
+      }
+    } on FileSystemException {
+      // 物理旧文件不可删时仍推进索引；统一读取层会优先物理文件，
+      // 下次刷新/清理可修复该异常。
+    }
+  }
+
   SubtitleFileRecord _record(
     String relative,
     String displayName,
     int size, {
     DateTime? modifiedAt,
     bool updateExisting = false,
+    Uint8List? content,
+    String? archiveKey,
+    String? archiveEntry,
+    int? archiveEntryIndex,
+    int? archiveOffset,
+    int? archiveCompressedSize,
+    int? archiveUncompressedSize,
+    int? archiveCrc32,
+    int? archiveMethod,
   }) {
     final parts = relative.split('/');
     return SubtitleFileRecord(
@@ -288,34 +271,79 @@ class SubtitleLibraryImportBatch {
       fileSize: size,
       modifiedAt: (modifiedAt ?? DateTime.now()).toIso8601String(),
       updateExisting: updateExisting,
+      content: content,
+      archiveKey: archiveKey,
+      archiveEntry: archiveEntry,
+      archiveEntryIndex: archiveEntryIndex,
+      archiveOffset: archiveOffset,
+      archiveCompressedSize: archiveCompressedSize,
+      archiveUncompressedSize: archiveUncompressedSize,
+      archiveCrc32: archiveCrc32,
+      archiveMethod: archiveMethod,
     );
   }
 
-  Future<void> _queue(SubtitleFileRecord record) async {
+  Future<void> _queue(SubtitleFileRecord record, {int bytes = 0}) async {
     _records.add(record);
-    if (_records.length >= chunkSize) await _flush();
+    _pendingBytes += bytes;
+    if (_records.length >= chunkSize || _pendingBytes >= 8 * 1024 * 1024) {
+      await _flush();
+    }
   }
 
   Future<void> _flush() async {
     if (_records.isEmpty) return;
     final records = List<SubtitleFileRecord>.of(_records);
     _records.clear();
+    _pendingBytes = 0;
     await database.insertFiles(records);
   }
 
-  Future<String> writeSubtitle(
+  Future<String> addBytes(
     String parent,
     String rawFileName,
-    List<int> bytes,
-  ) async {
-    if (!await _ensureDirectory(parent, create: false)) {
-      throw const SubtitleStoragePathException('字幕目录不存在');
-    }
-    final state = await _state(parent);
-    final allocation = await _allocateFile(state, parent, rawFileName);
+    List<int> bytes, {
+    DateTime? modifiedAt,
+  }) async {
+    final state = _state(parent);
+    final allocation = _allocateFile(state, parent, rawFileName);
     final relative = allocation.relative;
-    final destination = _absolute(relative);
-    await fs.file(destination).writeAsBytes(bytes);
+    if (allocation.overwrite) {
+      await _deletePhysicalIfPresent(relative);
+    }
+    _createdOrTouched.add(relative);
+    if (!allocation.overwrite) {
+      _recordEntry(state, relative.split('/').last, directory: false);
+    }
+    _dbPaths.add(relative);
+    final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    await _queue(
+      _record(
+        relative,
+        rawFileName,
+        data.length,
+        modifiedAt: modifiedAt,
+        updateExisting: allocation.overwrite,
+        content: data,
+      ),
+      bytes: data.length,
+    );
+    return _absolute(relative);
+  }
+
+  Future<String> addArchiveEntry(
+    String parent,
+    String rawFileName, {
+    required String archiveKey,
+    required LazyZipEntry zipEntry,
+    DateTime? modifiedAt,
+  }) async {
+    final state = _state(parent);
+    final allocation = _allocateFile(state, parent, rawFileName);
+    final relative = allocation.relative;
+    if (allocation.overwrite) {
+      await _deletePhysicalIfPresent(relative);
+    }
     _createdOrTouched.add(relative);
     if (!allocation.overwrite) {
       _recordEntry(state, relative.split('/').last, directory: false);
@@ -325,36 +353,30 @@ class SubtitleLibraryImportBatch {
       _record(
         relative,
         rawFileName,
-        bytes.length,
+        zipEntry.uncompressedSize,
+        modifiedAt: modifiedAt,
         updateExisting: allocation.overwrite,
+        archiveKey: archiveKey,
+        archiveEntry: zipEntry.name,
+        archiveEntryIndex: zipEntry.index,
+        archiveOffset: zipEntry.localOffset,
+        archiveCompressedSize: zipEntry.compressedSize,
+        archiveUncompressedSize: zipEntry.uncompressedSize,
+        archiveCrc32: zipEntry.crc32,
+        archiveMethod: zipEntry.method,
       ),
     );
-    return destination;
+    return _absolute(relative);
   }
 
-  Future<String> copySubtitle(
-    File source,
-    String parent, {
-    String? name,
-  }) async {
-    if (!await _ensureDirectory(parent, create: false)) {
-      throw const SubtitleStoragePathException('字幕目录不存在');
-    }
-    final state = await _state(parent);
-    final rawName = name ?? fs.path.basename(source.path);
-    final allocation = await _allocateFile(state, parent, rawName);
-    final relative = allocation.relative;
-    final destination = _absolute(relative);
-    final size = await source.length();
-    await source.copy(destination);
-    _createdOrTouched.add(relative);
-    if (!allocation.overwrite) {
-      _recordEntry(state, relative.split('/').last, directory: false);
-    }
-    _dbPaths.add(relative);
-    await _queue(
-      _record(relative, rawName, size, updateExisting: allocation.overwrite),
-    );
-    return relative;
-  }
+  Future<String> storeArchiveFile(File source) => lazyStore.storeFile(source);
+  Future<String> storeArchiveBytes(List<int> bytes) =>
+      lazyStore.storeBytes(bytes);
+
+  // 兼容旧调用名。
+  Future<String> writeSubtitle(
+    String parent,
+    String rawFileName,
+    List<int> bytes,
+  ) => addBytes(parent, rawFileName, bytes);
 }

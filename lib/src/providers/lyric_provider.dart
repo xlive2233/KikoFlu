@@ -459,7 +459,7 @@ class LyricController extends StateNotifier<LyricState> {
               final (isMatch, score) = SubtitleLibraryService.checkMatch(
                   record.fileName, trackTitle);
               if (isMatch && score > bestScore) {
-                final absolutePath = await storage.existingFile(record.relativePath);
+                final absolutePath = await storage.existingSubtitle(record.relativePath);
                 // 验证文件是否仍存在（DB 可能过期）
                 if (absolutePath == null) continue;
                 bestScore = score;
@@ -491,7 +491,7 @@ class LyricController extends StateNotifier<LyricState> {
             final (isMatch, score) =
                 SubtitleLibraryService.checkMatch(record.fileName, trackTitle);
             if (isMatch && score > bestScore) {
-              final absolutePath = await storage.existingFile(record.relativePath);
+              final absolutePath = await storage.existingSubtitle(record.relativePath);
               if (absolutePath == null) continue;
               bestScore = score;
               bestMatchPath = absolutePath;

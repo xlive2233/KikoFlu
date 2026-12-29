@@ -229,11 +229,18 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       SnackBarUtil.showError(context, S.of(context).noSubtitleToExport);
       return;
     }
-    _showSimpleLoadingDialog(S.of(context).packingAllSubtitles);
-    SubtitleLibraryExportArchive? archive;
     var dialogOpen = true;
+    final updateProgress = _showExportProgressDialog(
+      S.of(context).packingAllSubtitles,
+      initialTotal: _stats?.totalFiles ?? 0,
+    );
+    SubtitleLibraryExportArchive? archive;
     try {
-      archive = await SubtitleLibraryService.exportAllSubtitles();
+      archive = await SubtitleLibraryService.exportAllSubtitles(
+        onProgress: (completed, total) {
+          if (dialogOpen) updateProgress(completed, total);
+        },
+      );
       if (!mounted) return;
       Navigator.of(context).pop();
       dialogOpen = false;
@@ -549,6 +556,53 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       if (mounted) {
         progressNotifier.value = S.of(context).subtitleImportProgress(count);
       }
+    };
+  }
+
+  void Function(int completed, int total) _showExportProgressDialog(
+    String message, {
+    int initialTotal = 0,
+  }) {
+    final ValueNotifier<(int, int)> progressNotifier = ValueNotifier((
+      0,
+      initialTotal,
+    ));
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: ValueListenableBuilder<(int, int)>(
+            valueListenable: progressNotifier,
+            builder: (context, progress, child) {
+              final done = progress.$1;
+              final total = progress.$2;
+              final percent = total > 0
+                  ? (done * 100 ~/ total).clamp(0, 100)
+                  : 0;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(message, textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  LinearProgressIndicator(
+                    value: total > 0 ? done / total : null,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    total > 0 ? '$done / $total ($percent%)' : '$done',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    return (int completed, int total) {
+      if (total > 0) progressNotifier.value = (completed, total);
     };
   }
 

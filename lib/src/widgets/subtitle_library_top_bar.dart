@@ -94,7 +94,6 @@ class SubtitleLibraryTopBar extends StatelessWidget {
               onRefresh: onRefresh,
               onOpenFolder: onOpenFolder,
               onStartSearch: onStartSearch,
-              onStartSelection: onStartSelection,
               onShowGuide: onShowGuide,
             ),
           if (!isSearching && !isSelectionMode)
@@ -115,9 +114,7 @@ class SubtitleLibraryTopBar extends StatelessWidget {
                   Expanded(
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: buildBreadcrumbs(context),
-                      ),
+                      child: Row(children: buildBreadcrumbs(context)),
                     ),
                   ),
                 ],
@@ -321,10 +318,7 @@ class _SearchToolbar extends StatelessWidget {
           ),
         ),
         if (searchQuery.isNotEmpty)
-          IconButton(
-            icon: const Icon(Icons.clear),
-            onPressed: onClearSearch,
-          ),
+          IconButton(icon: const Icon(Icons.clear), onPressed: onClearSearch),
         SizedBox(width: horizontalPadding - 8),
       ],
     );
@@ -338,7 +332,6 @@ class _DefaultToolbar extends StatelessWidget {
     required this.onRefresh,
     required this.onOpenFolder,
     required this.onStartSearch,
-    required this.onStartSelection,
     required this.onShowGuide,
     this.stats,
   });
@@ -349,7 +342,6 @@ class _DefaultToolbar extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onOpenFolder;
   final VoidCallback onStartSearch;
-  final VoidCallback onStartSelection;
   final VoidCallback onShowGuide;
 
   @override
@@ -374,13 +366,6 @@ class _DefaultToolbar extends StatelessWidget {
               style: _toolbarButtonStyle(context),
               onPressed: onOpenFolder,
             ),
-          IconButton(
-            icon: const Icon(Icons.checklist),
-            onPressed: onStartSelection,
-            tooltip: S.of(context).select,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          ),
           IconButton(
             icon: const Icon(Icons.search),
             onPressed: onStartSearch,
@@ -407,10 +392,9 @@ class _DefaultToolbar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Text(
-                S.of(context).nFilesWithSize(
-                      stats!.totalFiles,
-                      stats!.sizeFormatted,
-                    ),
+                S
+                    .of(context)
+                    .nFilesWithSize(stats!.totalFiles, stats!.sizeFormatted),
                 style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -425,8 +409,9 @@ class _DefaultToolbar extends StatelessWidget {
   ButtonStyle _toolbarButtonStyle(BuildContext context) {
     return TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      backgroundColor:
-          Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.5),
+      backgroundColor: Theme.of(
+        context,
+      ).colorScheme.primaryContainer.withValues(alpha: 0.5),
     );
   }
 }

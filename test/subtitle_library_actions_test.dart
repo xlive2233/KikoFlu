@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,8 +61,16 @@ void main() {
       await write('已解析/RJ123456/a.lrc', [1, 0, 0]);
       await write('已解析/RJ123457/Disc/b.srt', [2, 0, 0]);
       await write('未知作品/loose.vtt', [3, 0, 0]);
+      await (await database.database).insert('subtitle_files', {
+        'file_name': 'lazy.lrc',
+        'relative_path': '已解析/RJ123456/lazy.lrc',
+        'category': '已解析',
+        'work_id': 123456,
+        'file_size': 5,
+        'content': Uint8List.fromList(utf8.encode('lazy!')),
+      });
       await SubtitleLibraryService.ensureInitialized();
-      expect((await database.getAllFiles()), hasLength(3));
+      expect((await database.getAllFiles()), hasLength(4));
 
       // Simulate an interrupted import: dirty flag + an unindexed file.
       await write('已解析/RJ123456/extra.lrc', [4, 0, 0]);
@@ -68,7 +78,7 @@ void main() {
 
       // Opening the library reads the index only and must not scan/rebuild.
       final tree = await SubtitleLibraryService.getSubtitleFiles();
-      expect(LibraryStats.fromTree(tree.files).totalFiles, 3);
+      expect(LibraryStats.fromTree(tree.files).totalFiles, 4);
       expect(await database.getMeta('path_dirty'), '1');
 
       // Export keeps the exact relative work directories.
@@ -80,16 +90,25 @@ void main() {
         '已解析/RJ123456/a.lrc',
         '已解析/RJ123457/Disc/b.srt',
         '未知作品/loose.vtt',
+        '已解析/RJ123456/lazy.lrc',
       });
       expect(
         decoded.files.firstWhere((f) => f.name.endsWith('a.lrc')).content,
         [1, 0, 0],
+      );
+      expect(
+        utf8.decode(
+          decoded.files.firstWhere((f) => f.name.endsWith('lazy.lrc')).content,
+        ),
+        'lazy!',
       );
       final exportDir = archive.file.parent.path;
       await archive.dispose();
       expect(await Directory(exportDir).exists(), isFalse);
 
       await write('keep.bin', [7]);
+      await write('.kikoflu-lazy/archives/lazy.zip', [6]);
+      await write('.kikoflu-test-marker', [5]);
       final audio = File(p.join(downloads.path, '123456', 'track.mp3'));
       await audio.parent.create(recursive: true);
       await audio.writeAsBytes([8, 8]);
@@ -108,6 +127,8 @@ void main() {
       );
       expect(await Directory(p.join(root, '已解析')).exists(), isFalse);
       expect(await File(p.join(root, 'keep.bin')).exists(), isTrue);
+      expect(await Directory(p.join(root, '.kikoflu-lazy')).exists(), isFalse);
+      expect(await File(p.join(root, '.kikoflu-test-marker')).exists(), isTrue);
       expect(await audio.exists(), isTrue);
 
       // An AI-generated subtitle can still be saved into the library afterwards.

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path/path.dart' as p;
@@ -15,6 +16,8 @@ import 'package:kikoeru_flutter/src/models/download_task.dart';
 import 'package:kikoeru_flutter/src/services/storage_service.dart';
 import 'package:kikoeru_flutter/src/utils/local_file_url.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_database.dart';
+import 'package:kikoeru_flutter/src/services/subtitle_library_export.dart';
+import 'package:kikoeru_flutter/src/services/subtitle_library_lazy_store.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_library_service.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_library_tree.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_storage_path_policy.dart';
@@ -187,13 +190,78 @@ void main() {
         isFalse,
       );
       await File(p.join(offline.path, '123456', 'track.mp3')).writeAsBytes([1]);
-      await File(p.join(offline.path, '123456', 'work_metadata.json'))
-          .writeAsString('{"id":123456,"title":"work","children":[]}');
+      await File(
+        p.join(offline.path, '123456', 'work_metadata.json'),
+      ).writeAsString('{"id":123456,"title":"work","children":[]}');
       await offline.rename(downloads.path);
       await service.reloadMetadataFromDisk();
       expect(service.tasks.single.id, task.id);
       expect(DownloadPathService.getCustomPath(), downloads.path);
       expect(await SubtitleLibraryService.readSubtitleBytes(saved), [3, 4]);
+    },
+  );
+
+  test(
+    'export reads physical, SQLite BLOB and lazy ZIP entries with progress',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'subtitle-export-lazy-',
+      );
+      addTearDown(() async => temp.delete(recursive: true));
+      final root = p.join(temp.path, 'library');
+      final physical = File(p.join(root, 'phys', 'a.lrc'));
+      await physical.parent.create(recursive: true);
+      await physical.writeAsBytes(utf8.encode('physical'));
+
+      final archive = Archive()
+        ..addFile(ArchiveFile('Sub/c.lrc', 4, utf8.encode('zip!')));
+      final zipBytes = ZipEncoder().encode(archive)!;
+      final entry = readLazyZipDirectoryBytes(zipBytes).entries.single;
+      final archiveKey = 'key.zip';
+      final lazyArchive = File(
+        p.join(root, lazyDirectoryName, lazyArchiveDirectoryName, archiveKey),
+      );
+      await lazyArchive.parent.create(recursive: true);
+      await lazyArchive.writeAsBytes(zipBytes);
+
+      final progress = <(int, int)>[];
+      final result = await buildSubtitleLibraryZip(
+        rootPath: root,
+        temporaryRoot: temp,
+        fileName: 'all.zip',
+        records: [
+          {'relative_path': 'phys/a.lrc', 'has_lazy': 0},
+          {'relative_path': 'blob/b.lrc', 'has_lazy': 1},
+          {
+            'relative_path': 'pack/c.lrc',
+            'has_lazy': 1,
+            'archive_key': archiveKey,
+            'archive_entry': entry.name,
+            'archive_entry_index': entry.index,
+            'archive_offset': entry.localOffset,
+            'archive_compressed_size': entry.compressedSize,
+            'archive_uncompressed_size': entry.uncompressedSize,
+            'archive_crc32': entry.crc32,
+            'archive_method': entry.method,
+          },
+        ],
+        loadBlob: (relative) async =>
+            relative == 'blob/b.lrc' ? utf8.encode('blob') : null,
+        onProgress: (done, total) => progress.add((done, total)),
+      );
+      addTearDown(result.dispose);
+      expect(result.exportedCount, 3);
+      expect(result.skippedCount, 0);
+      expect(progress.last, (3, 3));
+      final exported = ZipDecoder().decodeBytes(
+        await result.file.readAsBytes(),
+      );
+      final byName = {
+        for (final file in exported.files) file.name: file.content,
+      };
+      expect(utf8.decode(byName['phys/a.lrc']!), 'physical');
+      expect(utf8.decode(byName['blob/b.lrc']!), 'blob');
+      expect(utf8.decode(byName['pack/c.lrc']!), 'zip!');
     },
   );
 }

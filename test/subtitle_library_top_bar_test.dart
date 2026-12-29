@@ -65,8 +65,9 @@ SubtitleLibraryTopBar _topBar({
 }
 
 void main() {
-  testWidgets('renders default actions, stats, and breadcrumb navigation',
-      (tester) async {
+  testWidgets('renders default actions, stats, and breadcrumb navigation', (
+    tester,
+  ) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
 
@@ -81,11 +82,7 @@ void main() {
       _testApp(
         _topBar(
           searchController: controller,
-          stats: LibraryStats(
-            totalFiles: 2,
-            totalSize: 2048,
-            folderCount: 1,
-          ),
+          stats: LibraryStats(totalFiles: 2, totalSize: 2048, folderCount: 1),
           onRefresh: () => refreshCount++,
           onOpenFolder: () => openFolderCount++,
           onStartSearch: () => searchCount++,
@@ -106,24 +103,21 @@ void main() {
     await tester.tap(find.text('Reload'));
     await tester.tap(find.text('Open Folder'));
     await tester.tap(find.byIcon(Icons.search));
-    await tester.tap(find.byIcon(Icons.checklist));
     await tester.tap(find.byIcon(Icons.info_outline));
     await tester.tap(find.text('parsed'));
 
-    expect(
-      tester.getCenter(find.byIcon(Icons.checklist)).dx,
-      lessThan(tester.getCenter(find.byIcon(Icons.search)).dx),
-    );
+    expect(find.byIcon(Icons.checklist), findsNothing);
     expect(refreshCount, 1);
     expect(openFolderCount, 1);
     expect(searchCount, 1);
-    expect(selectionCount, 1);
+    expect(selectionCount, 0);
     expect(guideCount, 1);
     expect(navigatedPaths, ['/library/parsed']);
   });
 
-  testWidgets('renders selection actions and dispatches callbacks',
-      (tester) async {
+  testWidgets('renders selection actions and dispatches callbacks', (
+    tester,
+  ) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
 
@@ -157,8 +151,9 @@ void main() {
     expect(deleteCount, 1);
   });
 
-  testWidgets('renders search field and dispatches search callbacks',
-      (tester) async {
+  testWidgets('renders search field and dispatches search callbacks', (
+    tester,
+  ) async {
     final controller = TextEditingController(text: 'voice');
     addTearDown(controller.dispose);
 

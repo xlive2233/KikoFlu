@@ -7,11 +7,16 @@ import android.provider.DocumentsContract
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class SubtitleDirectoryPicker(
     private val activity: Activity,
@@ -21,6 +26,8 @@ class SubtitleDirectoryPicker(
         const val CHANNEL_NAME = "com.meteor.kikoeruflutter/subtitle_directory_picker"
         const val REQUEST_CODE = 0x5344
         private const val TEMP_DIRECTORY_PREFIX = "subtitle_import_"
+        private const val MAX_SUBTITLE_ENTRY_BYTES = 64L * 1024L * 1024L
+        private const val COPY_BUFFER_BYTES = 32 * 1024
     }
 
     private data class PendingRequest(
@@ -30,12 +37,13 @@ class SubtitleDirectoryPicker(
 
     private data class PendingDirectory(
         val uri: Uri,
-        val destination: File
+        val entryPrefix: String
     )
 
-    private data class CopyResult(
+    private data class ArchiveResult(
         val root: File,
-        val selectedDirectory: File,
+        val archive: File,
+        val archiveName: String,
         val skippedCount: Int,
         val errorCount: Int
     )
@@ -99,17 +107,19 @@ class SubtitleDirectoryPicker(
 
         Thread({
             try {
-                val copyResult = copyTreeToCache(treeUri, request.allowedExtensions)
+                val archiveResult = archiveTreeToCache(treeUri, request.allowedExtensions)
                 val token = UUID.randomUUID().toString()
                 activity.runOnUiThread {
-                    temporaryRoots[token] = copyResult.root
+                    temporaryRoots[token] = archiveResult.root
                     pendingRequest = null
                     request.result.success(
                         mapOf(
-                            "path" to copyResult.selectedDirectory.path,
+                            "path" to archiveResult.archive.path,
                             "token" to token,
-                            "skippedCount" to copyResult.skippedCount,
-                            "errorCount" to copyResult.errorCount
+                            "archive" to true,
+                            "archiveName" to archiveResult.archiveName,
+                            "skippedCount" to archiveResult.skippedCount,
+                            "errorCount" to archiveResult.errorCount
                         )
                     )
                 }
@@ -119,7 +129,7 @@ class SubtitleDirectoryPicker(
                     request.result.error("directory_read_failed", error.message, null)
                 }
             }
-        }, "subtitle-directory-copy").start()
+        }, "subtitle-directory-archive").start()
 
         return true
     }
@@ -149,114 +159,132 @@ class SubtitleDirectoryPicker(
         }, "subtitle-directory-cleanup").start()
     }
 
-    private fun copyTreeToCache(
+    private fun archiveTreeToCache(
         treeUri: Uri,
         allowedExtensions: Set<String>
-    ): CopyResult {
+    ): ArchiveResult {
         val tempRoot = File(activity.cacheDir, "$TEMP_DIRECTORY_PREFIX${UUID.randomUUID()}")
         if (!tempRoot.mkdirs()) {
             throw IOException("Unable to create the subtitle import cache directory.")
         }
+        val archiveFile = File(tempRoot, "subtitle_import.zip")
 
         try {
             val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
             val rootDocumentUri =
                 DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId)
-            val selectedName = queryDisplayName(rootDocumentUri)
-                ?: rootDocumentId.substringAfterLast('/').substringAfterLast(':')
-            val selectedDirectory = File(tempRoot, sanitizeName(selectedName))
-            if (!selectedDirectory.mkdirs()) {
-                throw IOException("Unable to create the selected subtitle directory cache.")
-            }
+            val selectedName = sanitizeName(
+                queryDisplayName(rootDocumentUri)
+                    ?: rootDocumentId.substringAfterLast('/').substringAfterLast(':')
+            )
 
             var skippedCount = 0
             var errorCount = 0
             val pendingDirectories = ArrayDeque<PendingDirectory>()
-            pendingDirectories.add(PendingDirectory(rootDocumentUri, selectedDirectory))
+            pendingDirectories.add(PendingDirectory(rootDocumentUri, selectedName))
 
-            while (pendingDirectories.isNotEmpty()) {
-                val pendingDirectory = pendingDirectories.removeFirst()
-                val documentId = DocumentsContract.getDocumentId(pendingDirectory.uri)
-                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    pendingDirectory.uri,
-                    documentId
-                )
-
-                activity.contentResolver.query(
-                    childrenUri,
-                    arrayOf(
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
-                    ),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    val idColumn = cursor.getColumnIndexOrThrow(
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID
-                    )
-                    val nameColumn = cursor.getColumnIndexOrThrow(
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                    )
-                    val mimeTypeColumn = cursor.getColumnIndexOrThrow(
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(archiveFile))).use { target ->
+                while (pendingDirectories.isNotEmpty()) {
+                    val pendingDirectory = pendingDirectories.removeFirst()
+                    val documentId = DocumentsContract.getDocumentId(pendingDirectory.uri)
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        pendingDirectory.uri,
+                        documentId
                     )
 
-                    while (cursor.moveToNext()) {
-                        val childId = cursor.getString(idColumn)
-                        val childName = cursor.getString(nameColumn) ?: childId.substringAfterLast('/')
-                        val mimeType = cursor.getString(mimeTypeColumn)
-                        val childUri = DocumentsContract.buildDocumentUriUsingTree(
-                            pendingDirectory.uri,
-                            childId
+                    activity.contentResolver.query(
+                        childrenUri,
+                        arrayOf(
+                            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                            DocumentsContract.Document.COLUMN_MIME_TYPE
+                        ),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val idColumn = cursor.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_DOCUMENT_ID
                         )
-                        val destination = availableDestination(
-                            pendingDirectory.destination,
-                            childName,
-                            childId
+                        val nameColumn = cursor.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                        )
+                        val mimeTypeColumn = cursor.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_MIME_TYPE
                         )
 
-                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (!destination.exists() && !destination.mkdirs()) {
-                                throw IOException("Unable to create directory: $childName")
-                            }
-                            pendingDirectories.add(PendingDirectory(childUri, destination))
-                            continue
-                        }
+                        while (cursor.moveToNext()) {
+                            val childId = cursor.getString(idColumn)
+                            val rawName = cursor.getString(nameColumn)
+                                ?: childId.substringAfterLast('/')
+                            val childName = sanitizeName(rawName)
+                            val mimeType = cursor.getString(mimeTypeColumn)
+                            val childUri = DocumentsContract.buildDocumentUriUsingTree(
+                                pendingDirectory.uri,
+                                childId
+                            )
+                            val entryName = "${pendingDirectory.entryPrefix}/$childName"
 
-                        val extension = childName.substringAfterLast('.', "")
-                            .lowercase(Locale.ROOT)
-                        if (extension !in allowedExtensions) {
-                            skippedCount++
-                            continue
-                        }
-
-                        try {
-                            val input = activity.contentResolver.openInputStream(childUri)
-                                ?: throw IOException("Unable to open: $childName")
-                            input.use { source ->
-                                destination.outputStream().use { target ->
-                                    source.copyTo(target)
-                                }
+                            if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                pendingDirectories.add(
+                                    PendingDirectory(childUri, entryName)
+                                )
+                                continue
                             }
-                        } catch (error: Exception) {
-                            destination.delete()
-                            errorCount++
+
+                            val extension = rawName.substringAfterLast('.', "")
+                                .lowercase(Locale.ROOT)
+                            if (extension !in allowedExtensions) {
+                                skippedCount++
+                                continue
+                            }
+
+                            val bytes = try {
+                                readEntryBytes(childUri, rawName)
+                            } catch (error: Exception) {
+                                errorCount++
+                                null
+                            }
+                            if (bytes != null) {
+                                target.putNextEntry(ZipEntry(entryName))
+                                target.write(bytes)
+                                target.closeEntry()
+                            }
                         }
-                    }
-                } ?: throw IOException("Unable to read the selected directory.")
+                    } ?: throw IOException("Unable to read the selected directory.")
+                }
             }
 
-            return CopyResult(
+            return ArchiveResult(
                 root = tempRoot,
-                selectedDirectory = selectedDirectory,
+                archive = archiveFile,
+                archiveName = selectedName,
                 skippedCount = skippedCount,
                 errorCount = errorCount
             )
         } catch (error: Exception) {
             tempRoot.deleteRecursively()
             throw error
+        }
+    }
+
+    private fun readEntryBytes(uri: Uri, name: String): ByteArray {
+        val input = activity.contentResolver.openInputStream(uri)
+            ?: throw IOException("Unable to open: $name")
+        input.use { source ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            val output = ByteArrayOutputStream()
+            var total = 0L
+            while (true) {
+                val read = source.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_SUBTITLE_ENTRY_BYTES) {
+                    throw IOException("Subtitle entry exceeds size limit: $name")
+                }
+                output.write(buffer, 0, read)
+            }
+            return output.toByteArray()
         }
     }
 
@@ -284,7 +312,7 @@ class SubtitleDirectoryPicker(
         // This is a SAF staging copy, not the library. Preserve raw Unicode
         // and meaningful spaces; Dart applies the platform storage policy.
         val sanitized = name.map { character ->
-            if (character == '/' || character == '\u0000') {
+            if (character == '/' || character == '\\' || character == '\u0000') {
                 "%%%04x".format(character.code)
             } else {
                 character.toString()
@@ -312,20 +340,6 @@ class SubtitleDirectoryPicker(
     private fun stableNameSuffix(value: String): String = java.security.MessageDigest
         .getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .take(6).joinToString("") { "%02x".format(it) }
-
-    private fun availableDestination(parent: File, name: String, identity: String): File {
-        val safe = sanitizeName(name)
-        var candidate = File(parent, safe)
-        var counter = 0
-        while (candidate.exists()) {
-            counter++
-            val extension = safe.substringAfterLast('.', "")
-            val stem = if (extension.isEmpty()) safe else safe.dropLast(extension.length + 1)
-            candidate = File(parent, sanitizeName("$stem~${stableNameSuffix(identity)}-$counter" +
-                if (extension.isEmpty()) "" else ".$extension"))
-        }
-        return candidate
-    }
 
     fun dispose() {
         channel.setMethodCallHandler(null)

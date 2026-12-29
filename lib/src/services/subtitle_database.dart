@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,16 @@ class SubtitleFileRecord {
     this.modifiedAt,
     this.normalizedName,
     this.updateExisting = false,
+    this.content,
+    this.archiveKey,
+    this.archiveEntry,
+    this.archiveEntryIndex,
+    this.archiveOffset,
+    this.archiveCompressedSize,
+    this.archiveUncompressedSize,
+    this.archiveCrc32,
+    this.archiveMethod,
+    this.hasLazy = false,
   });
   final int? id;
   final String fileName;
@@ -27,9 +38,19 @@ class SubtitleFileRecord {
   final String? modifiedAt;
   final String? normalizedName;
 
-  /// 导入覆盖同名旧文件时，只更新大小与修改时间，保留旧行的 id、
-  /// 显示名、匹配名和创建时间。
+  /// 导入覆盖同名旧文件时，保留旧行的 id、显示名、匹配名和创建时间，
+  /// 只更新内容来源与大小/时间。
   final bool updateExisting;
+  final Uint8List? content;
+  final String? archiveKey;
+  final String? archiveEntry;
+  final int? archiveEntryIndex;
+  final int? archiveOffset;
+  final int? archiveCompressedSize;
+  final int? archiveUncompressedSize;
+  final int? archiveCrc32;
+  final int? archiveMethod;
+  final bool hasLazy;
 
   Map<String, Object?> toMap() => {
     'file_name': fileName,
@@ -39,6 +60,15 @@ class SubtitleFileRecord {
     'file_size': fileSize,
     'modified_at': modifiedAt,
     'normalized_name': normalizedName,
+    'content': content,
+    'archive_key': archiveKey,
+    'archive_entry': archiveEntry,
+    'archive_entry_index': archiveEntryIndex,
+    'archive_offset': archiveOffset,
+    'archive_compressed_size': archiveCompressedSize,
+    'archive_uncompressed_size': archiveUncompressedSize,
+    'archive_crc32': archiveCrc32,
+    'archive_method': archiveMethod,
   };
 
   factory SubtitleFileRecord.fromMap(Map<String, Object?> map) =>
@@ -51,7 +81,43 @@ class SubtitleFileRecord {
         fileSize: (map['file_size'] as int?) ?? 0,
         modifiedAt: map['modified_at'] as String?,
         normalizedName: map['normalized_name'] as String?,
+        hasLazy:
+            map['has_lazy'] == 1 ||
+            map['content'] != null ||
+            map['archive_key'] != null,
       );
+}
+
+/// 字幕内容来源；读取时才加载 BLOB 或按 ZIP 条目解压。
+class SubtitleLazySource {
+  const SubtitleLazySource({
+    required this.content,
+    required this.archiveKey,
+    required this.archiveEntry,
+    required this.archiveEntryIndex,
+    required this.archiveOffset,
+    required this.archiveCompressedSize,
+    required this.archiveUncompressedSize,
+    required this.archiveCrc32,
+    required this.archiveMethod,
+  });
+  final Uint8List? content;
+  final String? archiveKey;
+  final String? archiveEntry;
+  final int? archiveEntryIndex;
+  final int? archiveOffset;
+  final int? archiveCompressedSize;
+  final int? archiveUncompressedSize;
+  final int? archiveCrc32;
+  final int? archiveMethod;
+  bool get hasContent => content != null;
+  bool get hasArchive =>
+      archiveKey != null &&
+      archiveOffset != null &&
+      archiveCompressedSize != null &&
+      archiveUncompressedSize != null &&
+      archiveCrc32 != null &&
+      archiveMethod != null;
 }
 
 class SubtitleDatabase {
@@ -59,7 +125,7 @@ class SubtitleDatabase {
   SubtitleDatabase.fromDatabase(Database db, {required this.policy})
     : _database = db;
   static final instance = SubtitleDatabase._();
-  static const schemaVersion = 2;
+  static const schemaVersion = 3;
   final SubtitleStoragePathPolicy policy;
   // Retry ambiguous names on explicit refresh or the next launch.
   String? deferredRepairRoot;
@@ -106,7 +172,16 @@ class SubtitleDatabase {
         file_size INTEGER DEFAULT 0,
         modified_at TEXT,
         normalized_name TEXT,
-        created_at TEXT DEFAULT (datetime('now'))
+        created_at TEXT DEFAULT (datetime('now')),
+        content BLOB,
+        archive_key TEXT,
+        archive_entry TEXT,
+        archive_entry_index INTEGER,
+        archive_offset INTEGER,
+        archive_compressed_size INTEGER,
+        archive_uncompressed_size INTEGER,
+        archive_crc32 INTEGER,
+        archive_method INTEGER
       )
     ''');
 
@@ -167,6 +242,35 @@ class SubtitleDatabase {
         'CREATE INDEX idx_files_category ON subtitle_files(category)',
       );
     }
+    if (oldVersion < 3) {
+      // v3: 惰性字幕来源（SQLite BLOB 或应用内 ZIP + 条目偏移），
+      // 不迁移旧物理字幕；旧行保持 content/archive 全空并继续走物理文件通道。
+      await db.execute('ALTER TABLE subtitle_files ADD COLUMN content BLOB');
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_key TEXT',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_entry TEXT',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_entry_index INTEGER',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_offset INTEGER',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_compressed_size INTEGER',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_uncompressed_size INTEGER',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_crc32 INTEGER',
+      );
+      await db.execute(
+        'ALTER TABLE subtitle_files ADD COLUMN archive_method INTEGER',
+      );
+    }
   }
 
   // A scan may discover a file already indexed by an older version. Preserve
@@ -189,7 +293,19 @@ class SubtitleDatabase {
         if (record.updateExisting) {
           final updated = await txn.update(
             'subtitle_files',
-            {'file_size': record.fileSize, 'modified_at': record.modifiedAt},
+            {
+              'file_size': record.fileSize,
+              'modified_at': record.modifiedAt,
+              'content': record.content,
+              'archive_key': record.archiveKey,
+              'archive_entry': record.archiveEntry,
+              'archive_entry_index': record.archiveEntryIndex,
+              'archive_offset': record.archiveOffset,
+              'archive_compressed_size': record.archiveCompressedSize,
+              'archive_uncompressed_size': record.archiveUncompressedSize,
+              'archive_crc32': record.archiveCrc32,
+              'archive_method': record.archiveMethod,
+            },
             where: 'relative_path = ?',
             whereArgs: [record.relativePath],
           );
@@ -322,20 +438,29 @@ class SubtitleDatabase {
 
   // ==================== 查询 ====================
 
-  /// 获取所有文件记录
+  static const _metadataColumns =
+      'id, file_name, relative_path, category, work_id, file_size, '
+      'modified_at, normalized_name, created_at, archive_key, archive_entry, '
+      'archive_entry_index, archive_offset, archive_compressed_size, '
+      'archive_uncompressed_size, archive_crc32, archive_method, '
+      'CASE WHEN content IS NOT NULL OR archive_key IS NOT NULL '
+      'THEN 1 ELSE 0 END AS has_lazy';
+
+  /// 获取所有文件记录（不加载 BLOB 内容，列表/树/导出只读元数据）。
   Future<List<Map<String, dynamic>>> getAllFiles() async {
     final db = await database;
-    return await db.query('subtitle_files', orderBy: 'relative_path');
+    return await db.rawQuery(
+      'SELECT $_metadataColumns FROM subtitle_files ORDER BY relative_path',
+    );
   }
 
   /// 按 workId 查询
   Future<List<SubtitleFileRecord>> getFilesByWorkId(int workId) async {
     final db = await database;
-    final results = await db.query(
-      'subtitle_files',
-      where: 'work_id = ?',
-      whereArgs: [workId],
-      orderBy: 'id DESC',
+    final results = await db.rawQuery(
+      'SELECT $_metadataColumns FROM subtitle_files '
+      'WHERE work_id = ? ORDER BY id DESC',
+      [workId],
     );
     return results.map((m) => SubtitleFileRecord.fromMap(m)).toList();
   }
@@ -343,11 +468,10 @@ class SubtitleDatabase {
   /// 按分类查询
   Future<List<SubtitleFileRecord>> getFilesByCategory(String category) async {
     final db = await database;
-    final results = await db.query(
-      'subtitle_files',
-      where: 'category = ?',
-      whereArgs: [category],
-      orderBy: 'id DESC',
+    final results = await db.rawQuery(
+      'SELECT $_metadataColumns FROM subtitle_files '
+      'WHERE category = ? ORDER BY id DESC',
+      [category],
     );
     return results.map((m) => SubtitleFileRecord.fromMap(m)).toList();
   }
@@ -397,6 +521,69 @@ class SubtitleDatabase {
           await db.rawQuery('SELECT COUNT(*) FROM subtitle_files'),
         ) ??
         0;
+  }
+
+  Future<SubtitleLazySource?> getLazySource(String relative) async {
+    final db = await database;
+    final rows = await db.query(
+      'subtitle_files',
+      columns: [
+        'content',
+        'archive_key',
+        'archive_entry',
+        'archive_entry_index',
+        'archive_offset',
+        'archive_compressed_size',
+        'archive_uncompressed_size',
+        'archive_crc32',
+        'archive_method',
+      ],
+      where: 'relative_path = ?',
+      whereArgs: [relative],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    final rawContent = row['content'];
+    Uint8List? content;
+    if (rawContent is Uint8List) {
+      content = rawContent;
+    } else if (rawContent is List<int>) {
+      content = Uint8List.fromList(rawContent);
+    }
+    return SubtitleLazySource(
+      content: content,
+      archiveKey: row['archive_key'] as String?,
+      archiveEntry: row['archive_entry'] as String?,
+      archiveEntryIndex: row['archive_entry_index'] as int?,
+      archiveOffset: row['archive_offset'] as int?,
+      archiveCompressedSize: row['archive_compressed_size'] as int?,
+      archiveUncompressedSize: row['archive_uncompressed_size'] as int?,
+      archiveCrc32: row['archive_crc32'] as int?,
+      archiveMethod: row['archive_method'] as int?,
+    );
+  }
+
+  Future<bool> hasLazySource(String relative) async {
+    final db = await database;
+    final rows = await db.query(
+      'subtitle_files',
+      columns: ['id'],
+      where:
+          'relative_path = ? AND (content IS NOT NULL OR archive_key IS NOT NULL)',
+      whereArgs: [relative],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<Set<String>> getReferencedArchiveKeys() async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT DISTINCT archive_key FROM subtitle_files '
+      'WHERE archive_key IS NOT NULL',
+    );
+    return rows.map((row) => row['archive_key'] as String).toSet();
   }
 
   // ==================== 元数据 ====================

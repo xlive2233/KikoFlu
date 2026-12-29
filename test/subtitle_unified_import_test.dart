@@ -54,9 +54,7 @@ void main() {
   List<int> zipBytes(Map<String, List<int>> files) {
     final archive = Archive();
     for (final entry in files.entries) {
-      archive.addFile(
-        ArchiveFile(entry.key, entry.value.length, entry.value),
-      );
+      archive.addFile(ArchiveFile(entry.key, entry.value.length, entry.value));
     }
     return ZipEncoder().encode(archive)!;
   }
@@ -108,11 +106,17 @@ void main() {
         '已解析/RJ123459/c.lrc',
       });
       expect(
-        await fs
-            .file('$root/已解析/RJ123458/nested/inner/inner.lrc')
-            .readAsString(),
+        utf8.decode(
+          await storage.readBytes('$root/已解析/RJ123458/nested/inner/inner.lrc'),
+        ),
         '[00:01]inner',
       );
+      expect(
+        utf8.decode(await storage.readBytes('$root/未知作品/Collection/note.srt')),
+        'loose',
+      );
+      expect(await fs.file('$root/已解析/RJ123456/a.lrc').exists(), isFalse);
+      expect(rows.every((r) => r['has_lazy'] == 1), isTrue);
       expect(
         rows.any((r) => (r['relative_path'] as String).endsWith('.zip')),
         isFalse,
@@ -169,9 +173,16 @@ void main() {
       expect(oldRow['file_size'], 8);
       expect(oldRow['modified_at'], isNot('2020-01-02'));
       expect(
-        await fs.file('$root/已解析/RJ123456/Disc/song.lrc').readAsString(),
+        utf8.decode(
+          await storage.readBytes('$root/已解析/RJ123456/Disc/song.lrc'),
+        ),
         'incoming',
       );
+      expect(
+        await fs.file('$root/已解析/RJ123456/Disc/song.lrc').exists(),
+        isFalse,
+      );
+      expect(oldRow['content'], isNotNull);
       expect(await library.getFilesByWorkId(123456), hasLength(2));
 
       // AI 生成字幕保存走原有单文件写入接口，仍能在已有库路径中找到并读取。
@@ -225,8 +236,19 @@ void main() {
       )).single;
       expect(overwritten['relative_path'], generatedRelative);
       expect(overwritten['normalized_name'], 'ai-match');
-      expect(await fs.file(generated).readAsString(),
-          'imported replaces AI lyric');
+      expect(
+        utf8.decode(await storage.readBytes(generated)),
+        'imported replaces AI lyric',
+      );
+      expect(await fs.file(generated).exists(), isFalse);
+      expect(
+        (await db.query(
+          'subtitle_files',
+          where: 'id = ?',
+          whereArgs: [generatedId],
+        )).single['content'],
+        isNotNull,
+      );
 
       // AI 再次保存同名不会悄悄覆盖导入文件，而是沿用原安全后缀策略。
       final reSaved = await storage.access(
@@ -237,8 +259,19 @@ void main() {
         ),
       );
       expect(reSaved, isNot(generated));
-      expect(await fs.file(generated).readAsString(),
-          'imported replaces AI lyric');
+      expect(
+        utf8.decode(await storage.readBytes(generated)),
+        'imported replaces AI lyric',
+      );
+      expect(await fs.file(generated).exists(), isFalse);
+      expect(
+        (await db.query(
+          'subtitle_files',
+          where: 'id = ?',
+          whereArgs: [generatedId],
+        )).single['content'],
+        isNotNull,
+      );
       expect(await library.getFilesByWorkId(123456), hasLength(4));
       expect(await library.getMeta('path_dirty'), '0');
     },
@@ -278,7 +311,7 @@ void main() {
       '已解析/RJ123456/字幕.lrc',
     );
     expect(
-      await fs.file('$root/已解析/RJ123456/字幕.lrc').readAsString(),
+      utf8.decode(await storage.readBytes('$root/已解析/RJ123456/字幕.lrc')),
       'legacy',
     );
   });

@@ -1,8 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:archive/archive_io.dart';
 import 'package:file/file.dart';
 import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
+
 import 'subtitle_library_import_batch.dart';
+import 'subtitle_library_lazy_store.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_library_storage.dart';
 import 'subtitle_storage_path_policy.dart';
@@ -16,7 +20,7 @@ class SubtitleLibraryImport {
   final void Function(int)? onProgress;
   int imported = 0;
   int errors = 0;
-  int _expanded = 0;
+  int _nestedExpanded = 0;
 
   final _directories = <String, String>{};
   final _used = <String>{};
@@ -82,17 +86,14 @@ class SubtitleLibraryImport {
       if (entry is! File) continue;
       final lower = entry.path.toLowerCase();
       if (lower.endsWith('.zip')) {
-        InputStreamBase? input;
         try {
           final parts = storage.fs.path.split(
             storage.fs.path.relative(entry.path, from: source.parent.path),
           );
           final prefix = parts.sublist(0, parts.length - 1);
-          input = storage.fs is LocalFileSystem
-              ? SubtitleZipInput(entry.path)
-              : InputStream(await entry.readAsBytes());
-          await _zip(
-            input,
+          final archiveKey = await batch.storeArchiveFile(entry);
+          await _importArchiveKey(
+            archiveKey,
             p.basenameWithoutExtension(entry.path),
             batch,
             legacy: legacy,
@@ -101,15 +102,16 @@ class SubtitleLibraryImport {
           );
         } catch (e) {
           _error(e);
-        } finally {
-          if (input is SubtitleZipInput) {
-            await input.close();
-          }
         }
         continue;
       }
       if (!_isSubtitle(entry.path)) continue;
       try {
+        final stat = await entry.stat();
+        if (stat.size > lazyMaxEntryBytes) {
+          throw const FormatException('单个字幕超过 64 MiB');
+        }
+        final bytes = await entry.readAsBytes();
         final parts = storage.fs.path.split(
           storage.fs.path.relative(entry.path, from: source.parent.path),
         );
@@ -117,7 +119,11 @@ class SubtitleLibraryImport {
           parts.sublist(0, parts.length - 1),
           batch,
         );
-        await batch.copySubtitle(entry, parent);
+        await batch.addBytes(
+          parent,
+          storage.fs.path.basename(entry.path),
+          bytes,
+        );
         _progress();
       } catch (e) {
         _error(e);
@@ -125,6 +131,7 @@ class SubtitleLibraryImport {
     }
   }
 
+  /// Compatibility entry for callers holding an archive InputStream.
   Future<void> zip(
     InputStreamBase input,
     String archiveName, {
@@ -134,8 +141,10 @@ class SubtitleLibraryImport {
   }) async {
     final batch = await storage.beginImportBatch();
     try {
-      await _zip(
-        input,
+      final bytes = input.toUint8List();
+      final archiveKey = await batch.storeArchiveBytes(bytes);
+      await _importArchiveKey(
+        archiveKey,
         archiveName,
         batch,
         legacy: legacy,
@@ -149,43 +158,59 @@ class SubtitleLibraryImport {
     }
   }
 
-  Future<void> _zip(
-    InputStreamBase input,
+  /// Imports a picked ZIP file without loading or extracting its entries:
+  /// copies the archive once into app-owned lazy storage, then indexes the
+  /// central directory entries.
+  Future<void> zipFile(
+    String path,
+    String archiveName, {
+    SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
+  }) async {
+    final batch = await storage.beginImportBatch();
+    try {
+      final archiveKey = await batch.storeArchiveFile(storage.fs.file(path));
+      await _importArchiveKey(
+        archiveKey,
+        archiveName,
+        batch,
+        legacy: legacy,
+        depth: 0,
+        prefix: const [],
+      );
+      await batch.finish();
+    } catch (_) {
+      await batch.abort();
+      rethrow;
+    }
+  }
+
+  Future<void> _importArchiveKey(
+    String archiveKey,
     String archiveName,
     SubtitleLibraryImportBatch batch, {
-    SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
-    int depth = 0,
-    List<String> prefix = const [],
+    required SubtitleZipLegacyEncoding legacy,
+    required int depth,
+    required List<String> prefix,
   }) async {
     if (depth > 6) throw const FormatException('嵌套 ZIP 超过 6 层，原压缩包已保留');
-    final archive = ZipDirectory.read(input);
-    for (final (header, raw) in SubtitleZipNames.entries(input, archive)) {
+    final archivePath = batch.lazyStore.archivePath(archiveKey);
+    final LazyZipDirectory directory;
+    if (storage.fs is LocalFileSystem) {
+      directory = readLazyZipDirectoryLocal(archivePath, legacy: legacy);
+    } else {
+      directory = readLazyZipDirectoryBytes(
+        await storage.fs.file(archivePath).readAsBytes(),
+        legacy: legacy,
+      );
+    }
+    if (directory.errors > 0) {
+      _addErrors(directory.errors, 'ZIP 包含无效或超限条目，已跳过');
+    }
+    for (final entry in directory.entries) {
       try {
-        final name = SubtitleZipNames.decode(
-          raw,
-          header.generalPurposeBitFlag,
-          header.extraField,
-          legacy: legacy,
-        );
-        if (((header.externalFileAttributes ?? 0) >> 16) & 0xf000 == 0xa000) {
-          throw const FormatException('不导入 ZIP 符号链接');
-        }
-        if (name.endsWith('/')) continue;
-        if (!_isSubtitle(name) && !name.toLowerCase().endsWith('.zip')) {
-          continue;
-        }
+        final name = entry.name;
         final parts = SubtitleStoragePathPolicy.splitRelative(name);
         // Second validation happens per component in directory()/batch write.
-        if ((header.uncompressedSize ?? 0) > 64 * 1024 * 1024) {
-          throw const FormatException('单个字幕/嵌套 ZIP 超过 64 MiB');
-        }
-        final bytes = header.file!.content;
-        _expanded += bytes.length;
-        if (_expanded > 1024 * 1024 * 1024 ||
-            bytes.length != header.uncompressedSize ||
-            getCrc32(bytes) != header.crc32) {
-          throw const FormatException('ZIP 大小或 CRC 校验失败');
-        }
         final parents = [
           ...prefix,
           if (parts.length == 1 ||
@@ -195,8 +220,17 @@ class SubtitleLibraryImport {
           ...parts.take(parts.length - 1),
         ];
         if (name.toLowerCase().endsWith('.zip')) {
-          await _zip(
-            InputStream(bytes),
+          if (depth + 1 > 6) {
+            throw const FormatException('嵌套 ZIP 超过 6 层，原压缩包已保留');
+          }
+          final bytes = await _readEntryBytes(archiveKey, archivePath, entry);
+          _nestedExpanded += bytes.length;
+          if (_nestedExpanded > 1024 * 1024 * 1024) {
+            throw const FormatException('嵌套 ZIP 展开超过 1 GiB');
+          }
+          final nestedKey = await batch.storeArchiveBytes(bytes);
+          await _importArchiveKey(
+            nestedKey,
             p.posix.basenameWithoutExtension(name),
             batch,
             legacy: legacy,
@@ -205,27 +239,63 @@ class SubtitleLibraryImport {
           );
         } else {
           final parent = await _directory(parents, batch);
-          await batch.writeSubtitle(parent, parts.last, bytes);
+          await batch.addArchiveEntry(
+            parent,
+            parts.last,
+            archiveKey: archiveKey,
+            zipEntry: entry,
+          );
           _progress();
         }
       } catch (e) {
         _error(e);
-      } finally {
-        // archive caches decompressed bytes on each header; release per entry.
-        header.file = null;
       }
     }
   }
 
+  Future<Uint8List> _readEntryBytes(
+    String archiveKey,
+    String archivePath,
+    LazyZipEntry entry,
+  ) async {
+    final ref = LazyArchiveRef(
+      archiveKey: archiveKey,
+      archiveEntry: entry.name,
+      entryIndex: entry.index,
+      localOffset: entry.localOffset,
+      compressedSize: entry.compressedSize,
+      uncompressedSize: entry.uncompressedSize,
+      crc32: entry.crc32,
+      method: entry.method,
+    );
+    if (storage.fs is LocalFileSystem) {
+      return readLazyZipEntryBytesLocal(archivePath, ref);
+    }
+    return readLazyZipEntryBytesFromArchive(
+      await storage.fs.file(archivePath).readAsBytes(),
+      ref,
+    );
+  }
+
   bool _isSubtitle(String path) =>
       SubtitleLibraryRules.extensions.contains(p.extension(path).toLowerCase());
+
   void _progress() {
     imported++;
-    if (imported % 25 == 0) onProgress?.call(imported);
+    if (imported % 500 == 0) onProgress?.call(imported);
+  }
+
+  void _addErrors(int count, String message) {
+    errors += count;
+    if (errors <= 10) {
+      storage.log?.call('[SubtitleLibrary] $message ($count)');
+    }
   }
 
   void _error(Object error) {
     errors++;
-    if (errors <= 10) storage.log?.call('[SubtitleLibrary] 导入条目保留在原来源: $error');
+    if (errors <= 10) {
+      storage.log?.call('[SubtitleLibrary] 导入条目保留在原来源: $error');
+    }
   }
 }

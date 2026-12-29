@@ -36,6 +36,8 @@ void main() {
     await picker.release(selection!.token);
 
     expect(selection.path, '/cache/subtitle_import_1/RJ123456');
+    expect(selection.isArchive, isFalse);
+    expect(selection.archiveName, isNull);
     expect(selection.skippedCount, 4);
     expect(selection.errorCount, 1);
     expect(calls, hasLength(2));
@@ -69,4 +71,26 @@ void main() {
       throwsA(isA<PlatformException>()),
     );
   });
+
+  test(
+    'recognises the single ZIP archive returned by the SAF packer',
+    () async {
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async => <String, Object?>{
+          'path': '/cache/subtitle_import_2/subtitle_import.zip',
+          'token': 'archive-token',
+          'archive': true,
+          'archiveName': '字幕合集',
+          'skippedCount': 0,
+          'errorCount': 0,
+        },
+      );
+
+      final selection = await picker.pick(allowedExtensions: const ['lrc']);
+      expect(selection!.isArchive, isTrue);
+      expect(selection.archiveName, '字幕合集');
+      expect(selection.path, '/cache/subtitle_import_2/subtitle_import.zip');
+    },
+  );
 }

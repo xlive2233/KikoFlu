@@ -130,7 +130,7 @@ void main() {
           await library.getMeta('unicode_repair_version'),
           startsWith('1-${policy.unicodeForm.name}-'),
         );
-        expect(await db.getVersion(), 2);
+        expect(await db.getVersion(), SubtitleDatabase.schemaVersion);
         final before = await db.query('subtitle_files');
         await migrator().migrate();
         await migrator().migrate(force: true);
@@ -163,7 +163,7 @@ void main() {
       final previous = await library.getAllFiles();
       await storage.initialize();
       await storage.rescan();
-      expect(await db.getVersion(), 2);
+      expect(await db.getVersion(), SubtitleDatabase.schemaVersion);
       expect(
         await db.rawQuery('SELECT * FROM sqlite_master ORDER BY name'),
         schema,
@@ -217,11 +217,13 @@ void main() {
             .writeAsString('new');
         await storage.access(() => SubtitleLibraryImport(storage).folder(dir));
         expect(
-          await fs.file('$root/$parent/new-$canonical.lrc').readAsString(),
+          utf8.decode(
+            await storage.readBytes('$root/$parent/new-$canonical.lrc'),
+          ),
           'new',
         );
         expect(
-          await fs.file('$root/$parent/$canonical.lrc').readAsString(),
+          utf8.decode(await storage.readBytes('$root/$parent/$canonical.lrc')),
           'old',
         );
         expect(
@@ -803,7 +805,7 @@ void main() {
       for (final row in rows) {
         final relative = row['relative_path'] as String;
         expect(relative, policy.normalizeRelativePath(relative));
-        actual.add(await fs.file('$root/$relative').readAsString());
+        actual.add(utf8.decode(await storage.readBytes('$root/$relative')));
       }
       expect(actual, unorderedEquals(['one', 'two', 'three']));
       expect(await fs.file('/escape.lrc').exists(), isFalse);
@@ -917,7 +919,7 @@ void main() {
           );
           expect(await upgraded.getMeta('custom'), 'retain');
           expect(rows.last['relative_path'], 'missing.lrc');
-          expect(await old.getVersion(), 2);
+          expect(await old.getVersion(), SubtitleDatabase.schemaVersion);
           expect(rows.first['relative_path'], 'e\u0301/声.lrc');
           expect(rows.first.keys.toSet(), {
             'id',
@@ -929,7 +931,19 @@ void main() {
             'modified_at',
             'normalized_name',
             'created_at',
+            'content',
+            'archive_key',
+            'archive_entry',
+            'archive_entry_index',
+            'archive_offset',
+            'archive_compressed_size',
+            'archive_uncompressed_size',
+            'archive_crc32',
+            'archive_method',
           });
+          expect(rows.first['content'], isNull);
+          expect(rows.first['archive_key'], isNull);
+          expect(rows.every((row) => row['archive_method'] == null), isTrue);
         } finally {
           await old.close();
         }

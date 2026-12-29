@@ -6,12 +6,18 @@ class AndroidSubtitleDirectorySelection {
     required this.token,
     required this.skippedCount,
     required this.errorCount,
+    this.isArchive = false,
+    this.archiveName,
   });
 
   final String path;
   final String token;
   final int skippedCount;
   final int errorCount;
+
+  /// Android 目录选择器把整目录打包成单个 ZIP 返回时为 true。
+  final bool isArchive;
+  final String? archiveName;
 }
 
 class AndroidSubtitleDirectoryPicker {
@@ -47,6 +53,8 @@ class AndroidSubtitleDirectoryPicker {
       token: token,
       skippedCount: response['skippedCount'] as int? ?? 0,
       errorCount: response['errorCount'] as int? ?? 0,
+      isArchive: response['archive'] == true,
+      archiveName: response['archiveName'] as String?,
     );
   }
 
