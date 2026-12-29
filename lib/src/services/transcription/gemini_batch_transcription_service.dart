@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -62,7 +61,8 @@ class _RemoteFile {
 /// （models/gemini-transcribe-1）获取带 word_info 时间戳的逐词结果，
 /// 断句后交给 App 内 IndexTranslateService 翻译为纯中文 LRC。
 /// 不再使用实时 WebSocket，1 倍速播放与暂停/切后台都不会中断转录。
-class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase {
+class GeminiBatchTranscriptionService
+    implements TranslationSubtitleServiceBase {
   GeminiBatchTranscriptionService({
     SubtitleTextTranslator? translator,
     HttpClient Function()? httpClientFactory,
@@ -72,16 +72,16 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     this.requestTimeout = const Duration(minutes: 5),
     this.fileActiveTimeout = const Duration(minutes: 2),
     this.filePollInterval = const Duration(seconds: 1),
-    this.maxAudioDuration = const Duration(minutes: 25),
     this.sentenceGap = const Duration(milliseconds: 800),
     this.tempDirectory,
-  })  : translator = translator ?? IndexTranslateService(),
-        _clientFactory = httpClientFactory ?? (() => HttpClient()),
-        googleBaseUri = _withTrailingSlash(
-          googleBaseUri ?? Uri.parse('https://generativelanguage.googleapis.com/'),
-        ),
-        uploadUri = uploadUri,
-        interactionsUri = interactionsUri;
+  }) : translator = translator ?? IndexTranslateService(),
+       _clientFactory = httpClientFactory ?? (() => HttpClient()),
+       googleBaseUri = _withTrailingSlash(
+         googleBaseUri ??
+             Uri.parse('https://generativelanguage.googleapis.com/'),
+       ),
+       uploadUri = uploadUri,
+       interactionsUri = interactionsUri;
 
   final SubtitleTextTranslator translator;
   final HttpClient Function() _clientFactory;
@@ -91,7 +91,6 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
   final Duration requestTimeout;
   final Duration fileActiveTimeout;
   final Duration filePollInterval;
-  final Duration maxAudioDuration;
   final Duration sentenceGap;
   final Directory? tempDirectory;
 
@@ -105,9 +104,8 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
   Uri get _interactionsEndpoint =>
       interactionsUri ?? googleBaseUri.resolve('v1beta/interactions');
 
-  Uri _fileEndpoint(String name) => googleBaseUri.resolve(
-        name.startsWith('v1beta/') ? name : 'v1beta/$name',
-      );
+  Uri _fileEndpoint(String name) =>
+      googleBaseUri.resolve(name.startsWith('v1beta/') ? name : 'v1beta/$name');
 
   static Uri _withTrailingSlash(Uri uri) {
     final text = uri.toString();
@@ -126,21 +124,15 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
 
     final apiKey = settings.googleApiKey.trim();
     if (apiKey.isEmpty) {
-      throw const TranslationSubtitleException('认证失败', message: '未填写 Google API Key');
+      throw const TranslationSubtitleException(
+        '认证失败',
+        message: '未填写 Google API Key',
+      );
     }
     if (settings.googleModel != _model) {
       throw const TranslationSubtitleException('配置不完整', message: '未选择有效的转录模型');
     }
     if (!alive()) return null;
-
-    final duration = track.duration;
-    if (duration != null && duration > maxAudioDuration) {
-      throw TranslationSubtitleException(
-        '音频过长',
-        message: '音频超过 ${maxAudioDuration.inMinutes} 分钟，'
-            '无法进行带时间戳整批转录，请拆分音频后再试',
-      );
-    }
 
     onStage?.call(SubtitleGenerationStage.preparingAudio);
 
@@ -157,16 +149,6 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       );
       if (!alive()) return null;
 
-      final wavMs = audio.mimeType == 'audio/wav'
-          ? await _wavDurationMs(audio.file)
-          : null;
-      if (wavMs != null && wavMs > maxAudioDuration.inMilliseconds) {
-        throw TranslationSubtitleException(
-          '音频过长',
-          message: '音频超过 ${maxAudioDuration.inMinutes} 分钟，'
-              '无法进行带时间戳整批转录，请拆分音频后再试',
-        );
-      }
       _log.captureOutput(
         '[GeminiBatch] 拉取音频: input=${audio.isRemote ? 'url' : 'file'}, '
         'bytes=${audio.length}, mime=${audio.mimeType}',
@@ -201,18 +183,12 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       final words = _extractWords(response);
       _log.captureOutput('[GeminiBatch] 词数=${words.length}');
       if (words.isEmpty) {
-        throw const TranslationSubtitleException(
-          '解析失败',
-          message: '未识别到有效语音内容',
-        );
+        throw const TranslationSubtitleException('解析失败', message: '未识别到有效语音内容');
       }
       final lines = _buildLines(words);
       _log.captureOutput('[GeminiBatch] 行数=${lines.length}');
       if (lines.isEmpty) {
-        throw const TranslationSubtitleException(
-          '解析失败',
-          message: '未识别到有效语音内容',
-        );
+        throw const TranslationSubtitleException('解析失败', message: '未识别到有效语音内容');
       }
 
       if (!alive()) return null;
@@ -227,13 +203,18 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       for (var i = 0; i < lines.length; i++) {
         final text = _cleanText(translated[i]);
         if (!_isValidText(text)) {
-          throw const TranslationSubtitleException('翻译失败', message: '翻译服务返回空译文');
+          throw const TranslationSubtitleException(
+            '翻译失败',
+            message: '翻译服务返回空译文',
+          );
         }
-        zhLines.add(LyricLine(
-          startTime: Duration(milliseconds: lines[i].startMs),
-          endTime: Duration(milliseconds: lines[i].endMs),
-          text: text,
-        ));
+        zhLines.add(
+          LyricLine(
+            startTime: Duration(milliseconds: lines[i].startMs),
+            endTime: Duration(milliseconds: lines[i].endMs),
+            text: text,
+          ),
+        );
       }
       _log.captureOutput('[GeminiBatch] Index 翻译完成: 行数=${zhLines.length}');
 
@@ -287,7 +268,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       final translated = await translator.translateLines(lines, isAlive: alive);
       if (!alive()) return null;
       if (translated.length != lines.length) {
-        throw const TranslationSubtitleException('翻译失败', message: '译文行数与听写话轮不一致');
+        throw const TranslationSubtitleException(
+          '翻译失败',
+          message: '译文行数与听写话轮不一致',
+        );
       }
       return translated;
     } on TranslationSubtitleException {
@@ -311,7 +295,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       if (await file.exists()) {
         final length = await file.length();
         if (length <= 0) {
-          throw const TranslationSubtitleException('音频不可用', message: '本地音频文件为空');
+          throw const TranslationSubtitleException(
+            '音频不可用',
+            message: '本地音频文件为空',
+          );
         }
         final mime = _mimeFromPath(source) ?? _mimeFromPath(track.title);
         if (mime == null) {
@@ -390,11 +377,14 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
         message: '远程音频下载失败：HTTP ${response.statusCode}',
       );
     }
-    final baseDir = tempDirectory ??
+    final baseDir =
+        tempDirectory ??
         await Directory.systemTemp.createTemp('kikoflu-gemini-batch-');
     if (!await baseDir.exists()) await baseDir.create(recursive: true);
     final ext = _extensionFromPath(url.path) ?? 'bin';
-    final file = File('${baseDir.path}/audio_${DateTime.now().microsecondsSinceEpoch}.$ext');
+    final file = File(
+      '${baseDir.path}/audio_${DateTime.now().microsecondsSinceEpoch}.$ext',
+    );
     try {
       final sink = file.openWrite();
       await response.pipe(sink).timeout(requestTimeout);
@@ -403,7 +393,8 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
         throw const TranslationSubtitleException('音频不可用', message: '远程音频下载为空');
       }
       final contentType = response.headers.value(HttpHeaders.contentTypeHeader);
-      final mime = _mimeFromContentType(contentType) ??
+      final mime =
+          _mimeFromContentType(contentType) ??
           _mimeFromPath(url.path) ??
           _mimeFromPath(file.path);
       if (mime == null) {
@@ -437,8 +428,9 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     _log.captureOutput(
       '[GeminiBatch] 上传音频: bytes=${audio.length}, mime=${audio.mimeType}',
     );
-    final startRequest =
-        await client.postUrl(_uploadEndpoint).timeout(requestTimeout);
+    final startRequest = await client
+        .postUrl(_uploadEndpoint)
+        .timeout(requestTimeout);
     startRequest.headers.set('X-Goog-Upload-Protocol', 'resumable');
     startRequest.headers.set('X-Goog-Upload-Command', 'start');
     startRequest.headers.set(
@@ -458,7 +450,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     }
     final uploadUrl = startResponse.headers.value('x-goog-upload-url');
     if (uploadUrl == null || uploadUrl.isEmpty) {
-      throw const TranslationSubtitleException('服务端错误', message: '上传初始化未返回上传地址');
+      throw const TranslationSubtitleException(
+        '服务端错误',
+        message: '上传初始化未返回上传地址',
+      );
     }
 
     final uploadRequest = await client
@@ -483,7 +478,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       }
       decoded = raw;
     } catch (_) {
-      throw const TranslationSubtitleException('解析失败', message: '上传响应不是有效 JSON');
+      throw const TranslationSubtitleException(
+        '解析失败',
+        message: '上传响应不是有效 JSON',
+      );
     }
     final fileMap = decoded['file'] is Map<String, dynamic>
         ? decoded['file'] as Map<String, dynamic>
@@ -541,7 +539,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
         decoded = null;
       }
       if (decoded == null) {
-        throw const TranslationSubtitleException('解析失败', message: '文件状态响应不是有效 JSON');
+        throw const TranslationSubtitleException(
+          '解析失败',
+          message: '文件状态响应不是有效 JSON',
+        );
       }
       lastState = decoded['state']?.toString() ?? '';
       if (lastState == 'ACTIVE') {
@@ -573,25 +574,29 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
         .timeout(requestTimeout);
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
     request.headers.set('x-goog-api-key', apiKey);
-    request.add(utf8.encode(jsonEncode(<String, dynamic>{
-      'model': 'models/$_model',
-      'input': <Map<String, dynamic>>[
-        <String, dynamic>{
-          'type': 'audio',
-          'uri': fileUri,
-          'mime_type': mimeType,
-        },
-      ],
-      'generation_config': <String, dynamic>{
-        'transcription_config': <String, dynamic>{
-          'language_codes': <String>[languageCode],
-          'mode': <String, dynamic>{
-            'type': 'verbatim',
-            'timestamp_granularities': <String>['word'],
+    request.add(
+      utf8.encode(
+        jsonEncode(<String, dynamic>{
+          'model': 'models/$_model',
+          'input': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'audio',
+              'uri': fileUri,
+              'mime_type': mimeType,
+            },
+          ],
+          'generation_config': <String, dynamic>{
+            'transcription_config': <String, dynamic>{
+              'language_codes': <String>[languageCode],
+              'mode': <String, dynamic>{
+                'type': 'verbatim',
+                'timestamp_granularities': <String>['word'],
+              },
+            },
           },
-        },
-      },
-    })));
+        }),
+      ),
+    );
     final response = await request.close().timeout(requestTimeout);
     final body = await _readBody(response, requestTimeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -608,7 +613,10 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
       if (error is TranslationSubtitleException) rethrow;
       // fallthrough
     }
-    throw const TranslationSubtitleException('解析失败', message: '转录服务返回非 JSON 响应');
+    throw const TranslationSubtitleException(
+      '解析失败',
+      message: '转录服务返回非 JSON 响应',
+    );
   }
 
   Future<void> _deleteRemoteFile(
@@ -616,8 +624,9 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     String apiKey,
     String name,
   ) async {
-    final request =
-        await client.deleteUrl(_fileEndpoint(name)).timeout(requestTimeout);
+    final request = await client
+        .deleteUrl(_fileEndpoint(name))
+        .timeout(requestTimeout);
     request.headers.set('x-goog-api-key', apiKey);
     final response = await request.close().timeout(requestTimeout);
     await response.drain<void>();
@@ -678,7 +687,9 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
 
   TranslationSubtitleException _mapError(Map<String, dynamic> error) {
     final status = error['status']?.toString() ?? '';
-    final message = _cleanText(error['message']?.toString() ?? error.toString());
+    final message = _cleanText(
+      error['message']?.toString() ?? error.toString(),
+    );
     final code = error['code']?.toString() ?? '';
     final blob = '$status $code $message';
     if (blob.contains('API_KEY_INVALID') ||
@@ -686,12 +697,18 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
         blob.contains('PERMISSION_DENIED') ||
         status == '401' ||
         status == '403') {
-      return const TranslationSubtitleException('认证失败', message: 'API Key 无效或无权限');
+      return const TranslationSubtitleException(
+        '认证失败',
+        message: 'API Key 无效或无权限',
+      );
     }
     if (blob.contains('RESOURCE_EXHAUSTED') ||
         blob.contains('429') ||
         blob.contains('quota')) {
-      return const TranslationSubtitleException('额度不足', message: '调用额度不足，请稍后再试');
+      return const TranslationSubtitleException(
+        '额度不足',
+        message: '调用额度不足，请稍后再试',
+      );
     }
     return TranslationSubtitleException('服务端错误', message: _truncate(message));
   }
@@ -728,8 +745,12 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
                 annotation['end'],
           );
           if (text.isEmpty || startMs == null || endMs == null) continue;
-          final startIndex = _parseInt(annotation['start_index'] ?? annotation['startIndex']);
-          final endIndex = _parseInt(annotation['end_index'] ?? annotation['endIndex']);
+          final startIndex = _parseInt(
+            annotation['start_index'] ?? annotation['startIndex'],
+          );
+          final endIndex = _parseInt(
+            annotation['end_index'] ?? annotation['endIndex'],
+          );
           var prefix = '';
           if (startIndex != null &&
               startIndex >= 0 &&
@@ -739,17 +760,21 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
               prefix = sourceText.substring(previousEndIndex, startIndex);
             }
           }
-          if (endIndex != null && endIndex >= 0 && endIndex <= sourceText.length) {
+          if (endIndex != null &&
+              endIndex >= 0 &&
+              endIndex <= sourceText.length) {
             previousEndIndex = endIndex;
           } else if (startIndex != null) {
             previousEndIndex = startIndex + text.length;
           }
-          words.add(_WordInfo(
-            text: text,
-            startMs: startMs,
-            endMs: endMs < startMs ? startMs : endMs,
-            prefix: prefix,
-          ));
+          words.add(
+            _WordInfo(
+              text: text,
+              startMs: startMs,
+              endMs: endMs < startMs ? startMs : endMs,
+              prefix: prefix,
+            ),
+          );
         }
       }
     }
@@ -902,49 +927,6 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     }
   }
 
-  static Future<int?> _wavDurationMs(File file) async {
-    try {
-      final raf = await file.open();
-      try {
-        final header = await raf.read(64 * 1024);
-        if (header.length < 44) return null;
-        if (String.fromCharCodes(header.take(4)) != 'RIFF') return null;
-        int? byteRate;
-        int? dataSize;
-        var offset = 12;
-        while (offset + 8 <= header.length) {
-          final id = String.fromCharCodes(header.sublist(offset, offset + 4));
-          final size = _leUint32(header, offset + 4);
-          if (id == 'fmt ' && offset + 8 + 16 <= header.length) {
-            byteRate = _leUint32(header, offset + 16);
-          } else if (id == 'data') {
-            dataSize = size;
-            break;
-          }
-          offset += 8 + size + (size.isOdd ? 1 : 0);
-        }
-        if (byteRate == null || byteRate <= 0) return null;
-        final total = await file.length();
-        final bytes = (dataSize == null || dataSize == 0 || dataSize > total)
-            ? total
-            : dataSize;
-        return ((bytes / byteRate) * 1000).round();
-      } finally {
-        await raf.close();
-      }
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static int _leUint32(Uint8List bytes, int offset) {
-    if (offset + 4 > bytes.length) return 0;
-    return bytes[offset] |
-        (bytes[offset + 1] << 8) |
-        (bytes[offset + 2] << 16) |
-        (bytes[offset + 3] << 24);
-  }
-
   static bool _needsJoinSpace(String left, String right) {
     if (left.isEmpty || right.isEmpty) return false;
     final l = left.codeUnitAt(left.length - 1);
@@ -954,8 +936,7 @@ class GeminiBatchTranscriptionService implements TranslationSubtitleServiceBase 
     return true;
   }
 
-  static bool _isWhitespaceCode(int c) =>
-      c == 0x20 || c == 0xA0 || c == 0x3000;
+  static bool _isWhitespaceCode(int c) => c == 0x20 || c == 0xA0 || c == 0x3000;
 
   static bool _isCjk(int code) {
     return (code >= 0x2E80 && code <= 0x9FFF) ||
@@ -1027,7 +1008,7 @@ final indexTranslateServiceProvider = Provider<SubtitleTextTranslator>((ref) {
 
 final geminiTranscriptionServiceProvider =
     Provider<TranslationSubtitleServiceBase>((ref) {
-  return GeminiBatchTranscriptionService(
-    translator: ref.watch(indexTranslateServiceProvider),
-  );
-});
+      return GeminiBatchTranscriptionService(
+        translator: ref.watch(indexTranslateServiceProvider),
+      );
+    });

@@ -12,7 +12,7 @@ import 'package:kikoeru_flutter/src/services/translation_subtitle/translation_su
 
 class FakeTranslator implements SubtitleTextTranslator {
   FakeTranslator({Map<String, String>? mapping, this.error})
-      : mapping = mapping ?? const <String, String>{};
+    : mapping = mapping ?? const <String, String>{};
 
   final Map<String, String> mapping;
   final Object? error;
@@ -42,6 +42,7 @@ class FakeGeminiServer {
 
   int startStatus = 200;
   int interactionStatus = 200;
+  Map<String, dynamic>? interactionError;
   int sourceStatus = 200;
   int activeAfterPolls = 2;
   Duration interactionDelay = Duration.zero;
@@ -73,17 +74,16 @@ class FakeGeminiServer {
         expect(body, isEmpty);
         if (startStatus != 200) {
           req.response.statusCode = startStatus;
-          req.response.write(jsonEncode({
-            'error': {'status': 'UNAUTHENTICATED', 'message': 'bad key'},
-          }));
+          req.response.write(
+            jsonEncode({
+              'error': {'status': 'UNAUTHENTICATED', 'message': 'bad key'},
+            }),
+          );
           await req.response.close();
           return;
         }
         req.response.statusCode = 200;
-        req.response.headers.set(
-          'x-goog-upload-url',
-          '$base/upload-session/1',
-        );
+        req.response.headers.set('x-goog-upload-url', '$base/upload-session/1');
         await req.response.close();
         return;
       }
@@ -92,9 +92,11 @@ class FakeGeminiServer {
         uploadHeaders = _headers(req);
         uploadBody = await _readBytes(req);
         req.response.headers.contentType = ContentType.json;
-        req.response.write(jsonEncode({
-          'file': {'name': 'files/testfile', 'state': 'PROCESSING'},
-        }));
+        req.response.write(
+          jsonEncode({
+            'file': {'name': 'files/testfile', 'state': 'PROCESSING'},
+          }),
+        );
         await req.response.close();
         return;
       }
@@ -102,11 +104,15 @@ class FakeGeminiServer {
         fileGetCount++;
         final active = fileGetCount >= activeAfterPolls;
         req.response.headers.contentType = ContentType.json;
-        req.response.write(jsonEncode({
-          'name': 'files/testfile',
-          'state': active ? 'ACTIVE' : 'PROCESSING',
-          if (active) 'uri': 'https://generativelanguage.googleapis.com/v1beta/files/testfile',
-        }));
+        req.response.write(
+          jsonEncode({
+            'name': 'files/testfile',
+            'state': active ? 'ACTIVE' : 'PROCESSING',
+            if (active)
+              'uri':
+                  'https://generativelanguage.googleapis.com/v1beta/files/testfile',
+          }),
+        );
         await req.response.close();
         return;
       }
@@ -127,9 +133,17 @@ class FakeGeminiServer {
         req.response.statusCode = interactionStatus;
         req.response.headers.contentType = ContentType.json;
         if (interactionStatus != 200) {
-          req.response.write(jsonEncode({
-            'error': {'status': 'RESOURCE_EXHAUSTED', 'message': 'quota exceeded'},
-          }));
+          req.response.write(
+            jsonEncode(
+              interactionError ??
+                  {
+                    'error': {
+                      'status': 'RESOURCE_EXHAUSTED',
+                      'message': 'quota exceeded',
+                    },
+                  },
+            ),
+          );
         } else {
           req.response.write(jsonEncode(interactionResponse));
         }
@@ -176,11 +190,11 @@ class FakeGeminiServer {
 
 Map<String, dynamic> _wordResponse() {
   Map<String, dynamic> word(String text, double start, double end) => {
-        'type': 'word_info',
-        'text': text,
-        'start_offset': '${start.toStringAsFixed(3)}s',
-        'end_offset': '${end.toStringAsFixed(3)}s',
-      };
+    'type': 'word_info',
+    'text': text,
+    'start_offset': '${start.toStringAsFixed(3)}s',
+    'end_offset': '${end.toStringAsFixed(3)}s',
+  };
   return {
     'steps': [
       {
@@ -221,13 +235,12 @@ Map<String, dynamic> _wordResponse() {
 TranscriptionSubtitleSettings _settings({
   String model = 'gemini-transcribe-1',
   String sourceLang = 'ja',
-}) =>
-    TranscriptionSubtitleSettings(
-      source: TranscriptionSubtitleSource.googleLive,
-      googleApiKey: 'secret-key',
-      googleModel: model,
-      sourceLang: sourceLang,
-    );
+}) => TranscriptionSubtitleSettings(
+  source: TranscriptionSubtitleSource.googleLive,
+  googleApiKey: 'secret-key',
+  googleModel: model,
+  sourceLang: sourceLang,
+);
 
 AudioTrack _localTrack(Directory dir, {Duration? duration}) {
   final file = File('${dir.path}/sample.wav');
@@ -244,14 +257,14 @@ AudioTrack _localTrack(Directory dir, {Duration? duration}) {
 }
 
 AudioTrack _remoteTrack(String base) => AudioTrack(
-      id: 'remote',
-      title: 'sample.mp3',
-      url: '$base/source/sample.mp3',
-      hash: 'h2',
-      workId: 2,
-      sourcePath: '/path/does/not/exist/sample.mp3',
-      duration: const Duration(seconds: 6),
-    );
+  id: 'remote',
+  title: 'sample.mp3',
+  url: '$base/source/sample.mp3',
+  hash: 'h2',
+  workId: 2,
+  sourcePath: '/path/does/not/exist/sample.mp3',
+  duration: const Duration(seconds: 6),
+);
 
 GeminiBatchTranscriptionService _service(
   FakeGeminiServer server, {
@@ -304,11 +317,13 @@ void main() {
 
   test('本地音频整批上传、word_info 断句、时间轴与 Index 中文纯字幕', () async {
     final logStart = LogService.instance.logs.length;
-    final translator = FakeTranslator(mapping: {
-      '木村さんは私に写真を見せてくれました。': '木村先生给我看了照片。',
-      '今日はいい天気です！': '今天天气真好！',
-      '明日も？': '明天也去吗？',
-    });
+    final translator = FakeTranslator(
+      mapping: {
+        '木村さんは私に写真を見せてくれました。': '木村先生给我看了照片。',
+        '今日はいい天気です！': '今天天气真好！',
+        '明日も？': '明天也去吗？',
+      },
+    );
     final service = _service(server, translator: translator);
     final stages = <SubtitleGenerationStage>[];
     final subtitle = await service.generate(
@@ -326,23 +341,31 @@ void main() {
     expect(subtitle, isNotNull);
     expect(subtitle!.transcriptionOnly, isTrue);
     expect(subtitle.fileName, 'sample.lrc');
-    expect(subtitle.lines.map((l) => l.text).toList(),
-        ['木村先生给我看了照片。', '今天天气真好！', '明天也去吗？']);
+    expect(subtitle.lines.map((l) => l.text).toList(), [
+      '木村先生给我看了照片。',
+      '今天天气真好！',
+      '明天也去吗？',
+    ]);
     expect(subtitle.lines[0].startTime.inMilliseconds, 0);
     expect(subtitle.lines[0].endTime.inMilliseconds, 2500);
     expect(subtitle.lines[1].startTime.inMilliseconds, 3700);
     expect(subtitle.lines[1].endTime.inMilliseconds, 5100);
     expect(subtitle.lines[2].startTime.inMilliseconds, 5100);
     expect(subtitle.lines[2].endTime.inMilliseconds, 5600);
-    expect(subtitle.content,
-        '[00:00.00]木村先生给我看了照片。\n[00:03.70]今天天气真好！\n[00:05.10]明天也去吗？');
+    expect(
+      subtitle.content,
+      '[00:00.00]木村先生给我看了照片。\n[00:03.70]今天天气真好！\n[00:05.10]明天也去吗？',
+    );
     expect(translator.calls.single.length, 3);
 
     expect(server.startCount, 1);
     expect(server.startHeaders['x-goog-upload-protocol'], 'resumable');
     expect(server.startHeaders['x-goog-upload-command'], 'start');
     expect(server.startHeaders['x-goog-upload-header-content-length'], '64');
-    expect(server.startHeaders['x-goog-upload-header-content-type'], 'audio/wav');
+    expect(
+      server.startHeaders['x-goog-upload-header-content-type'],
+      'audio/wav',
+    );
     expect(server.startHeaders['x-goog-api-key'], 'secret-key');
     expect(server.uploadCount, 1);
     expect(server.uploadHeaders['x-goog-upload-offset'], '0');
@@ -355,8 +378,14 @@ void main() {
     final input = (server.interactionBody['input'] as List).single as Map;
     expect(input['type'], 'audio');
     expect(input['mime_type'], 'audio/wav');
-    expect(input['uri'], 'https://generativelanguage.googleapis.com/v1beta/files/testfile');
-    final config = (server.interactionBody['generation_config'] as Map)['transcription_config'] as Map;
+    expect(
+      input['uri'],
+      'https://generativelanguage.googleapis.com/v1beta/files/testfile',
+    );
+    final config =
+        (server.interactionBody['generation_config']
+                as Map)['transcription_config']
+            as Map;
     expect(config['language_codes'], ['ja-JP']);
     expect((config['mode'] as Map)['type'], 'verbatim');
     expect((config['mode'] as Map)['timestamp_granularities'], ['word']);
@@ -379,12 +408,18 @@ void main() {
   });
 
   test('远程音频流式下载到临时文件、按 Content-Type/扩展名上传并清理', () async {
-    final translator = FakeTranslator(mapping: {
-      '木村さんは私に写真を見せてくれました。': '木村先生给我看了照片。',
-      '今日はいい天気です！': '今天天气真好！',
-      '明日も？': '明天也去吗？',
-    });
-    final service = _service(server, translator: translator, tempDirectory: tempDir);
+    final translator = FakeTranslator(
+      mapping: {
+        '木村さんは私に写真を見せてくれました。': '木村先生给我看了照片。',
+        '今日はいい天気です！': '今天天气真好！',
+        '明日も？': '明天也去吗？',
+      },
+    );
+    final service = _service(
+      server,
+      translator: translator,
+      tempDirectory: tempDir,
+    );
     final subtitle = await service.generate(
       track: _remoteTrack(server.base),
       settings: _settings(),
@@ -393,7 +428,10 @@ void main() {
     expect(subtitle, isNotNull);
     expect(server.sourceCount, 1);
     expect(server.sourceRequestHeaders['authorization'], 'Bearer source-token');
-    expect(server.startHeaders['x-goog-upload-header-content-type'], 'audio/mpeg');
+    expect(
+      server.startHeaders['x-goog-upload-header-content-type'],
+      'audio/mpeg',
+    );
     final input = (server.interactionBody['input'] as List).single as Map;
     expect(input['mime_type'], 'audio/mpeg');
     expect(server.deleteCount, 1);
@@ -403,25 +441,25 @@ void main() {
     expect(logs, isNot(contains('secret-key')));
   });
 
-  test('错误映射：认证失败、额度不足、解析失败、音频过长、超时与翻译失败', () async {
+  test('错误映射：认证失败、额度不足、解析失败、超时与翻译失败', () async {
     final local = _localTrack(tempDir);
     // 认证失败
     server.startStatus = 401;
-    var error = await _expectError(_service(server).generate(
-      track: local,
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
+    var error = await _expectError(
+      _service(
+        server,
+      ).generate(track: local, settings: _settings(), sourceHeaders: const {}),
+    );
     expect(error.reason, '认证失败');
     server.startStatus = 200;
 
     // 额度不足（上传成功后交互返回 429）
     server.interactionStatus = 429;
-    error = await _expectError(_service(server).generate(
-      track: local,
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
+    error = await _expectError(
+      _service(
+        server,
+      ).generate(track: local, settings: _settings(), sourceHeaders: const {}),
+    );
     expect(error.reason, '额度不足');
     expect(server.deleteCount, greaterThanOrEqualTo(1));
     server.interactionStatus = 200;
@@ -429,58 +467,88 @@ void main() {
     // 无 word_info -> 解析失败且清理文件
     final original = server.interactionResponse;
     server.interactionResponse = {'steps': <Map<String, dynamic>>[]};
-    error = await _expectError(_service(server).generate(
-      track: local,
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
+    error = await _expectError(
+      _service(
+        server,
+      ).generate(track: local, settings: _settings(), sourceHeaders: const {}),
+    );
     expect(error.reason, '解析失败');
     server.interactionResponse = original;
 
-    // 音频超过 25 分钟保护，不发起任何上传
-    final beforeStart = server.startCount;
-    error = await _expectError(_service(server).generate(
-      track: _localTrack(tempDir, duration: const Duration(minutes: 26)),
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
-    expect(error.reason, '音频过长');
-    expect(server.startCount, beforeStart);
-
     // ACTIVE 轮询超时
     server.activeAfterPolls = 9999;
-    error = await _expectError(_service(
-      server,
-      fileActiveTimeout: const Duration(milliseconds: 30),
-    ).generate(
-      track: local,
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
+    error = await _expectError(
+      _service(
+        server,
+        fileActiveTimeout: const Duration(milliseconds: 30),
+      ).generate(track: local, settings: _settings(), sourceHeaders: const {}),
+    );
     expect(error.reason, '超时');
     server.activeAfterPolls = 2;
 
     // Index 翻译失败，不静默返回日语原文
-    error = await _expectError(_service(
-      server,
-      translator: FakeTranslator(
-        error: const TranslationSubtitleException('翻译失败', message: 'HTTP 500'),
-      ),
-    ).generate(
-      track: local,
+    error = await _expectError(
+      _service(
+        server,
+        translator: FakeTranslator(
+          error: const TranslationSubtitleException(
+            '翻译失败',
+            message: 'HTTP 500',
+          ),
+        ),
+      ).generate(track: local, settings: _settings(), sourceHeaders: const {}),
+    );
+    expect(error.reason, '翻译失败');
+  });
+
+  test('超过 25 分钟的音频不再前端拦截，正常上传并转录', () async {
+    final beforeStart = server.startCount;
+    final beforeUpload = server.uploadCount;
+    final beforeInteraction = server.interactionCount;
+    final subtitle = await _service(server).generate(
+      track: _localTrack(tempDir, duration: const Duration(minutes: 26)),
       settings: _settings(),
       sourceHeaders: const {},
-    ));
-    expect(error.reason, '翻译失败');
+    );
+    expect(subtitle, isNotNull);
+    expect(subtitle!.lines, isNotEmpty);
+    expect(server.startCount, beforeStart + 1);
+    expect(server.uploadCount, beforeUpload + 1);
+    expect(server.interactionCount, beforeInteraction + 1);
+  });
+
+  test('超过服务端时长限制时透传服务端错误', () async {
+    server.interactionStatus = 400;
+    server.interactionError = {
+      'error': {
+        'status': 'INVALID_ARGUMENT',
+        'message': 'Audio exceeds maximum duration of 8 hours.',
+      },
+    };
+    final beforeInteraction = server.interactionCount;
+    final error = await _expectError(
+      _service(server).generate(
+        track: _localTrack(tempDir, duration: const Duration(hours: 9)),
+        settings: _settings(),
+        sourceHeaders: const {},
+      ),
+    );
+    expect(error.reason, '服务端错误');
+    expect(error.message, contains('8 hours'));
+    expect(server.interactionCount, beforeInteraction + 1);
+    server.interactionStatus = 200;
+    server.interactionError = null;
   });
 
   test('远程音频下载失败映射为音频不可用', () async {
     server.sourceStatus = 404;
-    final error = await _expectError(_service(server).generate(
-      track: _remoteTrack(server.base),
-      settings: _settings(),
-      sourceHeaders: const {},
-    ));
+    final error = await _expectError(
+      _service(server).generate(
+        track: _remoteTrack(server.base),
+        settings: _settings(),
+        sourceHeaders: const {},
+      ),
+    );
     expect(error.reason, '音频不可用');
     expect(server.uploadCount, 0);
   });
