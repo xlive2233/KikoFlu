@@ -7,6 +7,7 @@ import 'package:kikoeru_flutter/src/models/audio_track.dart';
 import 'package:kikoeru_flutter/src/models/lyric/parsers/lrc_lyric_parser.dart';
 import 'package:kikoeru_flutter/src/providers/transcription_subtitle_settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/transcription/gemini_live_socket.dart';
+import 'package:kikoeru_flutter/src/services/transcription/index_translate_service.dart';
 import 'package:kikoeru_flutter/src/services/transcription/gemini_live_transcription_service.dart';
 import 'package:kikoeru_flutter/src/services/transcription/track_audio_decoder.dart';
 import 'package:kikoeru_flutter/src/services/translation_subtitle/translation_subtitle_service.dart';
@@ -52,6 +53,27 @@ class FakeDecoder implements TrackAudioDecoder {
   }
 }
 
+class FakeTranslator implements SubtitleTextTranslator {
+  FakeTranslator({this.error, Map<String, String>? mapping})
+      : _mapping = mapping ?? const <String, String>{};
+
+  final Object? error;
+  final Map<String, String> _mapping;
+  final List<List<String>> calls = <List<String>>[];
+
+  @override
+  Future<List<String>> translateLines(
+    List<String> lines, {
+    bool Function()? isAlive,
+  }) async {
+    calls.add(List<String>.from(lines));
+    if (error != null) throw error!;
+    return lines
+        .map((line) => _mapping[line] ?? '中文：$line')
+        .toList(growable: false);
+  }
+}
+
 AudioTrack _track() => AudioTrack(
       id: 't1',
       title: 'song.mp3',
@@ -76,13 +98,18 @@ TranscriptionSubtitleSettings _settings({
 /// 200ms 的 16k mono s16 PCM：16000 * 0.2 * 2 = 6400 字节。
 final Uint8List _pcm = Uint8List(16000 ~/ 5 * 2);
 
-GeminiLiveTranscriptionService _service(FakeSocket socket, TrackAudioDecoder decoder) {
+GeminiLiveTranscriptionService _service(
+  FakeSocket socket,
+  TrackAudioDecoder decoder, {
+  SubtitleTextTranslator? translator,
+}) {
   return GeminiLiveTranscriptionService(
     socketFactory: (uri) async {
       socket.connectedUri = uri;
       return socket;
     },
     decoder: decoder,
+    translator: translator ?? FakeTranslator(),
     segmentDuration: const Duration(milliseconds: 100),
     chunkInterval: Duration.zero,
     tailWait: const Duration(milliseconds: 50),
@@ -93,10 +120,11 @@ GeminiLiveTranscriptionService _service(FakeSocket socket, TrackAudioDecoder dec
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('setup 后发送音频分片与收尾帧，产出仅原文转录 LRC', () async {
+  test('setup 后发送音频分片与收尾帧，听写后翻译为中文 LRC', () async {
     final socket = FakeSocket();
     final decoder = FakeDecoder(_pcm, emptyAfterFirst: true);
-    final service = _service(socket, decoder);
+    final translator = FakeTranslator(mapping: {'Hello world': '你好世界'});
+    final service = _service(socket, decoder, translator: translator);
 
     final resultFuture = service.generate(
       track: _track(),
@@ -136,14 +164,15 @@ void main() {
     expect(subtitle, isNotNull);
     expect(subtitle!.transcriptionOnly, isTrue);
     expect(subtitle.lines.length, 1);
-    expect(subtitle.lines.single.text, 'Hello world');
+    expect(subtitle.lines.single.text, '你好世界');
     expect(subtitle.lines.single.startTime.inMilliseconds, 0);
     expect(subtitle.lines.single.endTime.inMilliseconds, 1200);
+    expect(translator.calls.single, ['Hello world']);
     expect(subtitle.fileName, endsWith('.lrc'));
 
     final parsed = LrcLyricParser.parse(subtitle.content);
     expect(parsed.length, 1);
-    expect(parsed.single.text, 'Hello world');
+    expect(parsed.single.text, '你好世界');
 
     expect(socket.sent.first, contains('models/gemini-transcribe-live-1'));
     final audioFrames = socket.sent
@@ -296,6 +325,37 @@ void main() {
     expect(subtitle, isNotNull);
     expect(subtitle!.transcriptionOnly, isTrue);
     expect(decoder.calls, greaterThanOrEqualTo(1));
+  });
+
+  test('翻译失败明确抛出翻译失败原因，不产出原文-only字幕', () async {
+    final socket = FakeSocket();
+    final decoder = FakeDecoder(_pcm, emptyAfterFirst: true);
+    final translator = FakeTranslator(
+      error: const TranslationSubtitleException('翻译失败', message: 'HTTP 500：rate limited'),
+    );
+    final service = _service(socket, decoder, translator: translator);
+
+    final future = service.generate(
+      track: _track(),
+      settings: _settings(),
+      sourceHeaders: const {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    socket.emit(<String, dynamic>{'setupComplete': <String, dynamic>{}});
+    socket.emit(<String, dynamic>{
+      'serverContent': <String, dynamic>{
+        'inputTranscription': <String, dynamic>{'text': 'こんにちは'},
+        'turnComplete': true,
+      },
+    });
+
+    await expectLater(
+      future,
+      throwsA(isA<TranslationSubtitleException>()
+          .having((e) => e.reason, 'reason', '翻译失败')
+          .having((e) => e.message, 'message', contains('HTTP 500'))),
+    );
+    expect(translator.calls.single, ['こんにちは']);
   });
 
   test('发送帧不包含翻译或 TTS 字段（仅纯音频转录）', () async {

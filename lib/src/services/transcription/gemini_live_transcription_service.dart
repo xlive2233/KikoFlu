@@ -9,6 +9,7 @@ import '../../models/lyric/lyric_line.dart';
 import '../../providers/transcription_subtitle_settings_provider.dart';
 import '../log_service.dart';
 import 'gemini_live_socket.dart';
+import 'index_translate_service.dart';
 import 'track_audio_decoder.dart';
 import '../translation_subtitle/translation_subtitle_service.dart';
 
@@ -31,6 +32,7 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
   GeminiLiveTranscriptionService({
     required this.socketFactory,
     required this.decoder,
+    this.translator,
     this.segmentDuration = const Duration(minutes: 5),
     this.chunkBytes = 3200,
     this.chunkInterval = const Duration(milliseconds: 100),
@@ -40,6 +42,7 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
 
   final GeminiLiveSocketFactory socketFactory;
   final TrackAudioDecoder decoder;
+  final SubtitleTextTranslator? translator;
   final Duration segmentDuration;
   final int chunkBytes;
   final Duration chunkInterval;
@@ -130,14 +133,56 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
       );
     }
 
-    final content = _buildLrc(valid);
+    final translated = await _translateLines(valid, stillAlive);
+    if (translated == null) return null;
+
+    final zhLines = <LyricLine>[];
+    for (var i = 0; i < valid.length; i++) {
+      final text = _cleanText(translated[i]);
+      if (!_isValidText(text)) {
+        throw const TranslationSubtitleException('翻译失败', message: '翻译服务返回空译文');
+      }
+      zhLines.add(LyricLine(
+        startTime: valid[i].startTime,
+        endTime: valid[i].endTime,
+        text: text,
+      ));
+    }
+    _normalizeTimes(zhLines);
+
+    final content = _buildLrc(zhLines);
     final fileName = _buildFileName(track);
     return GeneratedSubtitle(
       content: content,
       fileName: fileName,
-      lines: valid,
+      lines: zhLines,
       transcriptionOnly: true,
     );
+  }
+
+  /// 听写完成后在 App 内调用 Index-Translate 翻译为中文；保持原话轮时间轴。
+  Future<List<String>?> _translateLines(
+    List<LyricLine> lines,
+    bool Function() isAlive,
+  ) async {
+    final translator = this.translator ?? IndexTranslateService();
+    try {
+      final translated = await translator.translateLines(
+        lines.map((line) => line.text).toList(growable: false),
+        isAlive: isAlive,
+      );
+      if (!isAlive()) return null;
+      if (translated.length != lines.length) {
+        throw TranslationSubtitleException('翻译失败', message: '译文行数与听写话轮不一致');
+      }
+      return translated;
+    } on TranslationSubtitleException {
+      if (!isAlive()) return null;
+      rethrow;
+    } catch (error) {
+      if (!isAlive()) return null;
+      throw TranslationSubtitleException('翻译失败', message: _clean(error));
+    }
   }
 
   Future<List<_Utterance>> _transcribeSegment({
@@ -458,10 +503,15 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
 }
 
 /// 生产 Provider：注入原生解码器与 io WebSocket 工厂。
+final indexTranslateServiceProvider = Provider<SubtitleTextTranslator>((ref) {
+  return IndexTranslateService();
+});
+
 final geminiLiveTranscriptionServiceProvider =
     Provider<TranslationSubtitleServiceBase>((ref) {
   return GeminiLiveTranscriptionService(
     socketFactory: ioGeminiLiveSocketFactory,
     decoder: ref.watch(trackAudioDecoderProvider),
+    translator: ref.watch(indexTranslateServiceProvider),
   );
 });

@@ -326,7 +326,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         ),
                         DropdownMenuItem(
                           value: TranscriptionSubtitleSource.googleLive,
-                          child: Text('Google AI Studio Live（仅原文转录）'),
+                          child: Text('Google AI Studio Live（听写 + Index 中文翻译）'),
                         ),
                       ],
                       onChanged: (value) {
@@ -388,7 +388,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '仅转录歌曲原文，不调用翻译、不参与配音朗读；API Key 只保存在本机，不写入日志或报告。',
+                        '直连 Gemini Live 听写原文，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕；不触发配音朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ] else ...[

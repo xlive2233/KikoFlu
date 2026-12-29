@@ -135,7 +135,7 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
         busy: false,
         message: null,
         trackId: track.id,
-        errorMessage: _displayReason(reason, statusCode),
+        errorMessage: _displayReason(reason, statusCode, exception?.message),
       );
       _scheduleErrorClear();
     }
@@ -184,7 +184,7 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
     return "连接信息不完整";
   }
 
-  String _displayReason(String reason, int? statusCode) {
+  String _displayReason(String reason, int? statusCode, [String? detail]) {
     switch (reason) {
       case "认证失败":
         return "认证失败，请检查用户名或密码";
@@ -196,6 +196,9 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
         return "字幕生成超时";
       case "解析失败":
         return "未生成可用字幕";
+      case "翻译失败":
+        final text = (detail ?? "").trim();
+        return text.isEmpty ? "字幕翻译失败" : "字幕翻译失败：$text";
       case "网络连接失败":
         return "网络连接失败，请检查服务地址";
       case "音频不可用":

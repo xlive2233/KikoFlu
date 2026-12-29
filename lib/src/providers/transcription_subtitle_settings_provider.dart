@@ -5,7 +5,7 @@ import "dart:convert";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
-/// 字幕来源：自建听写服务（听写 + 翻译）或 Google AI Studio Live（仅原文转录）。
+/// 字幕来源：自建听写服务（听写 + 翻译）或 Google AI Studio Live（Gemini 听写 + App 内 Index 翻译）。
 enum TranscriptionSubtitleSource {
   selfHosted,
   googleLive,

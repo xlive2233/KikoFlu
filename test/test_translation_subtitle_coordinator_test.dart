@@ -226,6 +226,41 @@ void main() {
     expect(coordinator.state.busy, isFalse);
   });
 
+  test('Google Live 翻译失败显示明确失败原因且不写入来源语言字幕', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService()
+      ..error = const TranslationSubtitleException('翻译失败', message: 'HTTP 500：rate limited');
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+        geminiLiveTranscriptionServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+
+    final settings = container.read(transcriptionSubtitleSettingsProvider.notifier);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await settings.setEnabled(true);
+    await settings.setSource(TranscriptionSubtitleSource.googleLive);
+    await settings.updateGoogle(apiKey: 'test-key', googleModel: 'gemini-transcribe-live-1');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final track = _track('track-g');
+    trackChanges.add(track);
+    final coordinator = container.read(translationSubtitleCoordinatorProvider.notifier);
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(coordinator.state.busy, isFalse);
+    expect(coordinator.state.errorMessage, contains('字幕翻译失败：HTTP 500'));
+    expect(container.read(lyricControllerProvider).lyrics, isEmpty);
+  });
+
   test('切曲后旧任务代际被取消，协调器回到空闲状态', () async {
     SharedPreferences.setMockInitialValues({});
     final trackChanges = StreamController<AudioTrack?>();

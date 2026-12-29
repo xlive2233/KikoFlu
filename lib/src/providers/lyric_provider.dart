@@ -43,7 +43,7 @@ class LyricState {
   final int translationTotal;
   final String? translatedSubtitlePath;
   final bool isAILyric; // 字幕来自服务器的 AI 生成歌词
-  final bool transcriptionOnly; // 仅原文转录：不翻译、不参与配音朗读
+  final bool transcriptionOnly; // 听写+内置翻译字幕：不进入自动翻译、不参与配音朗读
 
   LyricState({
     this.lyrics = const [],
@@ -431,7 +431,7 @@ class LyricController extends StateNotifier<LyricState> {
 
   Future<void> _autoTranslate(AudioTrack track, int requestId) async {
     try {
-      // 仅转录字幕不进入自动翻译；Google 听写来源的自动加载路径同样跳过。
+      // 听写+内置翻译字幕不进入自动翻译；Google 听写来源的自动加载路径同样跳过。
       if (state.transcriptionOnly) return;
       final translSettings = ref.read(transcriptionSubtitleSettingsProvider);
       if (translSettings.enabled && translSettings.isGoogleLive) return;

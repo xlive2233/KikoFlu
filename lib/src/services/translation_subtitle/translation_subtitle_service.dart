@@ -22,7 +22,7 @@ class GeneratedSubtitle {
   final String fileName;
   final List<LyricLine> lines;
 
-  /// 仅原文转录（Google Live 听写）：不调用翻译、不参与配音朗读。
+  /// Google Live 听写并在 App 内翻译：不进入自动翻译、不参与配音朗读。
   final bool transcriptionOnly;
 }
 
