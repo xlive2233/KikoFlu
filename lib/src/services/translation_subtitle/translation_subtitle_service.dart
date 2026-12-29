@@ -51,7 +51,9 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
   TranslationSubtitleService({
     required TranscriptionHttpClient client,
     this.pollInterval = const Duration(seconds: 1),
-    this.timeout = const Duration(minutes: 5),
+    // 无 GPU 的 CPU 机器首次听写可能超过 5 分钟，给足等待时间；
+    // 已完成的任务由服务端缓存直接命中，不再重复等待。
+    this.timeout = const Duration(minutes: 20),
     this.maxBase64Bytes = 58 * 1024 * 1024,
   }) : _client = client;
 
