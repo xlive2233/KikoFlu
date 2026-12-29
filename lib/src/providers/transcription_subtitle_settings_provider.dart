@@ -5,21 +5,47 @@ import "dart:convert";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
+/// 字幕来源：自建听写服务（听写 + 翻译）或 Google AI Studio Live（仅原文转录）。
+enum TranscriptionSubtitleSource {
+  selfHosted,
+  googleLive,
+}
+
+/// 允许选择的 Google Live 转录模型；默认第一个（新代际、上下文窗口更大）。
+const List<String> kGoogleTranscriptionModels = <String>[
+  "gemini-transcribe-live-1",
+  "gemini-3.5-transcribe-live",
+];
+
+const String _defaultGoogleModel = "gemini-transcribe-live-1";
+
+TranscriptionSubtitleSource _sourceFromJson(Object? raw) {
+  return raw?.toString() == "googleLive"
+      ? TranscriptionSubtitleSource.googleLive
+      : TranscriptionSubtitleSource.selfHosted;
+}
+
 class TranscriptionSubtitleSettings {
   final bool enabled;
+  final TranscriptionSubtitleSource source;
   final String baseUrl;
   final String username;
   final String password;
   final String sourceLang;
   final String targetLang;
+  final String googleApiKey;
+  final String googleModel;
 
   const TranscriptionSubtitleSettings({
     this.enabled = false,
+    this.source = TranscriptionSubtitleSource.selfHosted,
     this.baseUrl = "",
     this.username = "",
     this.password = "",
     this.sourceLang = "ja",
     this.targetLang = "zh-cn",
+    this.googleApiKey = "",
+    this.googleModel = _defaultGoogleModel,
   });
 
   String get normalizedBaseUrl => baseUrl.trim().replaceAll(RegExp(r"/+$"), "");
@@ -28,48 +54,77 @@ class TranscriptionSubtitleSettings {
       normalizedBaseUrl.startsWith("http://") ||
       normalizedBaseUrl.startsWith("https://");
 
-  /// 开关开启且地址、用户名、密码均已填写后才允许提交任务。
-  bool get canSubmit =>
-      enabled && hasValidEndpoint && username.trim().isNotEmpty && password.isNotEmpty;
+  bool get isGoogleLive => source == TranscriptionSubtitleSource.googleLive;
+
+  /// 开关开启后按来源分支校验：
+  /// - 自建：地址、用户名、密码均需填写；
+  /// - Google：API Key 非空且模型在允许列表内。
+  bool get canSubmit {
+    if (!enabled) return false;
+    switch (source) {
+      case TranscriptionSubtitleSource.selfHosted:
+        return hasValidEndpoint &&
+            username.trim().isNotEmpty &&
+            password.isNotEmpty;
+      case TranscriptionSubtitleSource.googleLive:
+        return googleApiKey.trim().isNotEmpty &&
+            kGoogleTranscriptionModels.contains(googleModel);
+    }
+  }
 
   TranscriptionSubtitleSettings copyWith({
     bool? enabled,
+    TranscriptionSubtitleSource? source,
     String? baseUrl,
     String? username,
     String? password,
     String? sourceLang,
     String? targetLang,
+    String? googleApiKey,
+    String? googleModel,
   }) {
     return TranscriptionSubtitleSettings(
       enabled: enabled ?? this.enabled,
+      source: source ?? this.source,
       baseUrl: baseUrl ?? this.baseUrl,
       username: username ?? this.username,
       password: password ?? this.password,
       sourceLang: sourceLang ?? this.sourceLang,
       targetLang: targetLang ?? this.targetLang,
+      googleApiKey: googleApiKey ?? this.googleApiKey,
+      googleModel: googleModel ?? this.googleModel,
     );
   }
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       "enabled": enabled,
+      "source": source.name,
       "baseUrl": baseUrl.trim(),
       "username": username.trim(),
       "password": password,
       "sourceLang": sourceLang,
       "targetLang": targetLang,
+      "googleApiKey": googleApiKey,
+      "googleModel": googleModel,
     };
   }
 
   factory TranscriptionSubtitleSettings.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const TranscriptionSubtitleSettings();
+    final model = json["googleModel"]?.toString() ?? _defaultGoogleModel;
     return TranscriptionSubtitleSettings(
       enabled: json["enabled"] == true,
+      source: _sourceFromJson(json["source"]),
       baseUrl: json["baseUrl"]?.toString() ?? "",
       username: json["username"]?.toString() ?? "",
       password: json["password"]?.toString() ?? "",
       sourceLang: json["sourceLang"]?.toString() ?? "ja",
       targetLang: json["targetLang"]?.toString() ?? "zh-cn",
+      googleApiKey: json["googleApiKey"]?.toString() ?? "",
+      googleModel: kGoogleTranscriptionModels.contains(model)
+          ? model
+          : _defaultGoogleModel,
     );
   }
 }
@@ -116,6 +171,9 @@ class TranscriptionSubtitleSettingsNotifier
   Future<void> setEnabled(bool enabled) =>
       _persist(state.copyWith(enabled: enabled));
 
+  Future<void> setSource(TranscriptionSubtitleSource source) =>
+      _persist(state.copyWith(source: source));
+
   Future<void> updateConnection({
     String? baseUrl,
     String? username,
@@ -125,6 +183,13 @@ class TranscriptionSubtitleSettingsNotifier
       baseUrl: baseUrl,
       username: username,
       password: password,
+    ));
+  }
+
+  Future<void> updateGoogle({String? apiKey, String? googleModel}) {
+    return _persist(state.copyWith(
+      googleApiKey: apiKey,
+      googleModel: googleModel,
     ));
   }
 

@@ -90,8 +90,103 @@ class AudioSliceBridge(
                 }
             }
 
+            "decodeAudioToPcm16kMono" -> {
+                val path = call.argument<String>("path")
+                val remoteUrl = call.argument<String>("url")
+                val rawHeaders = call.argument<Map<*, *>>("headers")
+                val headers = HashMap<String, String>()
+                rawHeaders?.forEach { (key, value) ->
+                    val k = key?.toString()
+                    val v = value?.toString()
+                    if (!k.isNullOrBlank() && v != null) headers[k] = v
+                }
+                val startMs = call.argument<Int>("startMs") ?: 0
+                val endMs = call.argument<Int>("endMs") ?: 0
+                if (path.isNullOrBlank() && remoteUrl.isNullOrBlank()) {
+                    result.error("bad_args", "Missing audio path/url", null)
+                    return
+                }
+                thread(name = "audio-transcribe-pcm", isDaemon = true) {
+                    try {
+                        val pcm = decodeToPcm16kMonoS16(
+                            path?.takeIf { it.isNotBlank() },
+                            remoteUrl?.takeIf { it.isNotBlank() },
+                            headers,
+                            startMs,
+                            endMs,
+                        )
+                        mainHandler.post { result.success(pcm) }
+                    } catch (error: Throwable) {
+                        mainHandler.post {
+                            result.error("decode_failed", error.message, null)
+                        }
+                    }
+                }
+            }
+
             else -> result.notImplemented()
         }
+    }
+
+    /**
+     * 转录专用解码：指定区间输出 16 kHz 单声道 s16le PCM。
+     *
+     * 与参考音切片不同：不裁剪首尾静音、不限 8 秒；`endMs <= 0` 表示解码到音频结尾。
+     * 后台线程执行，结果回到主线程回调。
+     */
+    private fun decodeToPcm16kMonoS16(
+        path: String?,
+        remoteUrl: String?,
+        headers: Map<String, String>,
+        startMs: Int,
+        endMs: Int,
+    ): ByteArray {
+        val toEnd = endMs <= 0
+        val decoded = decodeRawPcm(path, remoteUrl, headers, startMs, endMs, toEnd)
+        val channels = decoded.channels.coerceIn(1, 2)
+        val frameCount = decoded.pcm.size / (2 * channels)
+        if (frameCount <= 0) return ByteArray(0)
+
+        val mono = FloatArray(frameCount)
+        for (i in 0 until frameCount) {
+            var sum = 0f
+            for (ch in 0 until channels) {
+                val pos = (i * channels + ch) * 2
+                val lo = decoded.pcm[pos].toInt() and 0xFF
+                val hi = decoded.pcm[pos + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toFloat() / 32768f
+                sum += sample
+            }
+            mono[i] = sum / channels
+        }
+
+        val srcRate = decoded.sampleRate.coerceAtLeast(8000)
+        val resampled: FloatArray
+        if (srcRate == TRANSCRIBE_SAMPLE_RATE) {
+            resampled = mono
+        } else {
+            val ratio = srcRate.toDouble() / TRANSCRIBE_SAMPLE_RATE.toDouble()
+            val outLen = (mono.size / ratio).toInt().coerceAtLeast(1)
+            resampled = FloatArray(outLen)
+            for (i in 0 until outLen) {
+                val srcPos = i * ratio
+                val idx = srcPos.toInt()
+                val frac = (srcPos - idx).toFloat()
+                val a = mono[idx.coerceIn(0, mono.size - 1)]
+                val b = mono[(idx + 1).coerceIn(0, mono.size - 1)]
+                resampled[i] = a + (b - a) * frac
+            }
+        }
+
+        val out = ByteArray(resampled.size * 2)
+        for (i in resampled.indices) {
+            val clamped = resampled[i].coerceIn(-1f, 1f)
+            val sample = (clamped * 32768f).toInt().coerceIn(-32768, 32767)
+            val base = i * 2
+            out[base] = (sample and 0xFF).toByte()
+            out[base + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
+        return out
     }
 
     private data class DecodedPcm(
@@ -212,6 +307,20 @@ class AudioSliceBridge(
         if (startMs < 0 || endMs <= startMs) {
             throw IllegalArgumentException("无效的切片区间: startMs=$startMs, endMs=$endMs")
         }
+        return decodeRawPcm(path, remoteUrl, headers, startMs, endMs, false)
+    }
+
+    private fun decodeRawPcm(
+        path: String?,
+        remoteUrl: String?,
+        headers: Map<String, String>,
+        startMs: Int,
+        endMs: Int,
+        toEnd: Boolean,
+    ): DecodedPcm {
+        if (startMs < 0) {
+            throw IllegalArgumentException("无效的切片区间: startMs=$startMs")
+        }
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         var codecStarted = false
@@ -266,7 +375,7 @@ class AudioSliceBridge(
 
             val pcm = ByteArrayOutputStream()
             val startUs = startMs * 1000L
-            val endUs = endMs * 1000L
+            val endUs = if (toEnd) Long.MAX_VALUE else endMs * 1000L
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             val bufferInfo = MediaCodec.BufferInfo()
@@ -390,5 +499,6 @@ class AudioSliceBridge(
     companion object {
         const val CHANNEL_NAME = "com.meteor.kikoeruflutter/audio_dubbing"
         private const val TARGET_SAMPLE_RATE = 24_000
+        private const val TRANSCRIBE_SAMPLE_RATE = 16_000
     }
 }

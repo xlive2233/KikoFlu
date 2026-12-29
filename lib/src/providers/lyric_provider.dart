@@ -19,6 +19,7 @@ import '../utils/encoding_utils.dart';
 import '../services/server_lyric_service.dart';
 import '../services/translation_service.dart';
 import '../providers/translation_subtitle_coordinator.dart';
+import '../providers/transcription_subtitle_settings_provider.dart';
 import '../services/translation_subtitle/translation_subtitle_service.dart';
 import '../services/subtitle_translation.dart';
 import '../services/storage_service.dart';
@@ -42,6 +43,7 @@ class LyricState {
   final int translationTotal;
   final String? translatedSubtitlePath;
   final bool isAILyric; // 字幕来自服务器的 AI 生成歌词
+  final bool transcriptionOnly; // 仅原文转录：不翻译、不参与配音朗读
 
   LyricState({
     this.lyrics = const [],
@@ -56,6 +58,7 @@ class LyricState {
     this.translationTotal = 0,
     this.translatedSubtitlePath,
     this.isAILyric = false,
+    this.transcriptionOnly = false,
   });
 
   LyricState copyWith({
@@ -71,6 +74,7 @@ class LyricState {
     int? translationTotal,
     String? translatedSubtitlePath,
     bool? isAILyric,
+    bool? transcriptionOnly,
   }) {
     return LyricState(
       lyrics: lyrics ?? this.lyrics,
@@ -86,6 +90,7 @@ class LyricState {
       translatedSubtitlePath:
           translatedSubtitlePath ?? this.translatedSubtitlePath,
       isAILyric: isAILyric ?? this.isAILyric,
+      transcriptionOnly: transcriptionOnly ?? this.transcriptionOnly,
     );
   }
 
@@ -426,6 +431,10 @@ class LyricController extends StateNotifier<LyricState> {
 
   Future<void> _autoTranslate(AudioTrack track, int requestId) async {
     try {
+      // 仅转录字幕不进入自动翻译；Google 听写来源的自动加载路径同样跳过。
+      if (state.transcriptionOnly) return;
+      final translSettings = ref.read(transcriptionSubtitleSettingsProvider);
+      if (translSettings.enabled && translSettings.isGoogleLive) return;
       final enabled = await ref.read(autoTranslateLyricsProvider.notifier).resolvedEnabled();
       if (!enabled || !_isCurrentLoadRequest(requestId)) return;
       final locale = await ref.read(lyricTranslationServiceProvider).targetLocale();
@@ -698,6 +707,7 @@ class LyricController extends StateNotifier<LyricState> {
       lyrics: subtitle.lines,
       isLoading: false,
       lyricUrl: savedPath ?? track.lyricUrl,
+      transcriptionOnly: subtitle.transcriptionOnly,
     );
   }
 

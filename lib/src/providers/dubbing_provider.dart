@@ -17,7 +17,14 @@ import '../utils/global_keys.dart';
 import 'audio_provider.dart';
 import 'auto_voice_provider.dart';
 import 'lyric_provider.dart';
+import 'transcription_subtitle_settings_provider.dart';
 import 'tts_settings_provider.dart';
+
+/// Google Live 听写来源开启时，配音链路按「无字幕」处理，保持原声。
+bool _googleLiveEnabled(Ref ref) {
+  final settings = ref.read(transcriptionSubtitleSettingsProvider);
+  return settings.enabled && settings.isGoogleLive;
+}
 
 /// 把真实 [DubbingSynthesizer] 适配为控制器使用的端口，便于测试替换。
 class _SynthesizerAdapter implements DubbingSynthesizerPort {
@@ -106,6 +113,7 @@ void initializeDubbingController({
   required Duration? position,
   required bool isPlaying,
   required TtsSettings settings,
+  bool transcriptionOnly = false,
 }) {
   controller.onTrackChanged(track?.hash ?? track?.id, track);
   if (lyricState.isLoading) {
@@ -117,6 +125,7 @@ void initializeDubbingController({
       lyricState.translatedLyrics,
       settings.preferTranslatedText,
       loadCompleted: true,
+      transcriptionOnly: transcriptionOnly,
     );
   }
   if (position != null) controller.onPosition(position);
@@ -168,6 +177,9 @@ final dubbingControllerProvider =
       // 主动喂一次当前曲目、歌词、进度、播放状态；顺序必须是先曲目后字幕。
       final lyricState = ref.read(lyricControllerProvider);
       final initialTrack = ref.read(currentTrackProvider).asData?.value;
+      final initialTranscriptionOnly =
+          lyricState.transcriptionOnly ||
+          _googleLiveEnabled(ref);
       initializeDubbingController(
         controller: controller,
         track: initialTrack,
@@ -175,6 +187,7 @@ final dubbingControllerProvider =
         position: ref.read(positionProvider).asData?.value,
         isPlaying: ref.read(isPlayingProvider),
         settings: settings,
+        transcriptionOnly: initialTranscriptionOnly,
       );
       var lastTrackKey = initialTrack?.hash ?? initialTrack?.id;
 
@@ -216,6 +229,8 @@ final dubbingControllerProvider =
                 currentLyrics.translatedLyrics,
                 ref.read(ttsSettingsProvider).preferTranslatedText,
                 loadCompleted: true,
+                transcriptionOnly:
+                    currentLyrics.transcriptionOnly || _googleLiveEnabled(ref),
               );
             }
           }
@@ -234,6 +249,7 @@ final dubbingControllerProvider =
           next.translatedLyrics,
           ref.read(ttsSettingsProvider).preferTranslatedText,
           loadCompleted: true,
+          transcriptionOnly: next.transcriptionOnly || _googleLiveEnabled(ref),
         );
       });
 

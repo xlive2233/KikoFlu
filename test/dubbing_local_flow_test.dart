@@ -413,6 +413,7 @@ void main() {
       track: _track(id: 't1', hash: 'h1'),
       lyricState: lyricState,
       position: const Duration(milliseconds: 105000),
+      transcriptionOnly: false,
       isPlaying: false,
       settings: _localSettings(enabled: true),
     );
@@ -571,6 +572,7 @@ void main() {
       track: _track(id: 't1', hash: 'h1'),
       lyricState: emptyLyricState,
       position: const Duration(milliseconds: 1000),
+      transcriptionOnly: false,
       isPlaying: true,
       settings: _localSettings(enabled: true),
     );

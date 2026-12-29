@@ -5,6 +5,7 @@ import "package:flutter_riverpod/flutter_riverpod.dart";
 import "../models/audio_track.dart";
 import "../services/log_service.dart";
 import "../services/storage_service.dart";
+import "../services/transcription/gemini_live_transcription_service.dart";
 import "../services/translation_subtitle/translation_subtitle_service.dart";
 import "audio_provider.dart";
 import "auth_provider.dart";
@@ -56,14 +57,14 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
     if (!settings.canSubmit) {
       final missing = _missingSettingReason(settings);
       _log.captureOutput(
-        '[TranslationSubtitle] 自动翻译未启动: title="${_safeTitle(track)}", '
-        'workId=${track.workId ?? '-'}, reason=$missing',
+        '[TranslationSubtitle] 自动字幕未启动: title="${_safeTitle(track)}", '
+        'workId=${track.workId ?? '-'}, source=${settings.source.name}, reason=$missing',
       );
       state = TranslationSubtitleState(
         busy: false,
         message: null,
         trackId: track.id,
-        errorMessage: "自动翻译未启动：开关/地址/用户名/密码不完整",
+        errorMessage: "自动字幕未启动：$missing",
       );
       _scheduleErrorClear();
       return;
@@ -77,7 +78,7 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
     _activeTrackKey = trackKey;
     _log.captureOutput(
       '[TranslationSubtitle] 开始生成字幕: title="${_safeTitle(track)}", '
-      'workId=${track.workId ?? '-'}, endpoint=${settings.normalizedBaseUrl}, '
+      'workId=${track.workId ?? '-'}, source=${settings.source.name}, '
       'input=${track.url.startsWith("http") ? "url" : "file"}',
     );
     state = TranslationSubtitleState(
@@ -100,7 +101,9 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
     try {
       final auth = _ref.read(authProvider);
       final sourceHeaders = _sourceHeaders(auth);
-      final service = _ref.read(translationSubtitleServiceProvider);
+      final service = settings.isGoogleLive
+          ? _ref.read(geminiLiveTranscriptionServiceProvider)
+          : _ref.read(translationSubtitleServiceProvider);
       final subtitle = await service.generate(
         track: track,
         settings: settings,
@@ -168,6 +171,13 @@ class TranslationSubtitleCoordinator extends StateNotifier<TranslationSubtitleSt
 
   String _missingSettingReason(TranscriptionSubtitleSettings settings) {
     if (!settings.enabled) return "开关未开启";
+    if (settings.isGoogleLive) {
+      if (settings.googleApiKey.trim().isEmpty) return "Google API Key 未填写";
+      if (!kGoogleTranscriptionModels.contains(settings.googleModel)) {
+        return "转录模型未选择";
+      }
+      return "Google 连接信息不完整";
+    }
     if (!settings.hasValidEndpoint) return "服务地址不完整";
     if (settings.username.trim().isEmpty) return "用户名不完整";
     if (settings.password.isEmpty) return "密码不完整";

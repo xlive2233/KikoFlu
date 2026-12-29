@@ -15,11 +15,15 @@ class GeneratedSubtitle {
     required this.content,
     required this.fileName,
     required this.lines,
+    this.transcriptionOnly = false,
   });
 
   final String content;
   final String fileName;
   final List<LyricLine> lines;
+
+  /// 仅原文转录（Google Live 听写）：不调用翻译、不参与配音朗读。
+  final bool transcriptionOnly;
 }
 
 class TranslationSubtitleException implements Exception {

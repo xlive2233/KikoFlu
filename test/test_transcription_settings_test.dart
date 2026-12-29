@@ -25,6 +25,70 @@ void main() {
     expect(settings.canSubmit, isFalse);
   });
 
+  test('Google 来源按 Key 与模型校验，自建来源不受影响', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    await notifier.setEnabled(true);
+    await notifier.setSource(TranscriptionSubtitleSource.googleLive);
+    expect(notifier.state.canSubmit, isFalse);
+
+    await notifier.updateGoogle(apiKey: 'secret-key', googleModel: 'gemini-transcribe-live-1');
+    expect(notifier.state.canSubmit, isTrue);
+    expect(notifier.state.isGoogleLive, isTrue);
+
+    await notifier.updateGoogle(googleModel: 'not-allowed-model');
+    expect(notifier.state.canSubmit, isFalse);
+
+    await notifier.setSource(TranscriptionSubtitleSource.selfHosted);
+    expect(notifier.state.isGoogleLive, isFalse);
+    expect(notifier.state.canSubmit, isFalse);
+    await notifier.updateConnection(
+      baseUrl: 'http://transl.example:2370',
+      username: 'demo-user',
+      password: 'demo-password',
+    );
+    expect(notifier.state.canSubmit, isTrue);
+  });
+
+  test('旧配置（无 source / googleModel）增量兼容为自建来源与默认模型', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      TranscriptionSubtitleSettingsNotifier.preferenceKey,
+      jsonEncode(<String, dynamic>{
+        'enabled': true,
+        'baseUrl': 'http://old.example:2370',
+        'username': 'old-user',
+        'password': 'old-password',
+        'sourceLang': 'ja',
+        'targetLang': 'zh-cn',
+      }),
+    );
+    final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(notifier.state.source, TranscriptionSubtitleSource.selfHosted);
+    expect(notifier.state.googleModel, 'gemini-transcribe-live-1');
+    expect(notifier.state.googleApiKey, isEmpty);
+    expect(notifier.state.canSubmit, isTrue);
+  });
+
+  test('恢复默认同时清空 Google Key 与模型', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await notifier.setEnabled(true);
+    await notifier.setSource(TranscriptionSubtitleSource.googleLive);
+    await notifier.updateGoogle(apiKey: 'secret-key');
+
+    await notifier.resetDefaults();
+    expect(notifier.state.enabled, isFalse);
+    expect(notifier.state.source, TranscriptionSubtitleSource.selfHosted);
+    expect(notifier.state.googleApiKey, isEmpty);
+    expect(notifier.state.googleModel, 'gemini-transcribe-live-1');
+  });
+
   test('连接信息和语言本地持久化，恢复默认后清空', () async {
     final prefs = await SharedPreferences.getInstance();
     final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);

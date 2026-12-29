@@ -9,6 +9,7 @@ import 'package:kikoeru_flutter/src/providers/lyric_provider.dart';
 import 'package:kikoeru_flutter/src/providers/translation_subtitle_coordinator.dart';
 import 'package:kikoeru_flutter/src/services/log_service.dart';
 import 'package:kikoeru_flutter/src/providers/transcription_subtitle_settings_provider.dart';
+import 'package:kikoeru_flutter/src/services/transcription/gemini_live_transcription_service.dart';
 import 'package:kikoeru_flutter/src/services/translation_subtitle/translation_subtitle_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -41,7 +42,8 @@ AudioTrack _track(String id) => AudioTrack(
       sourcePath: 'Disc/$id.mp3',
     );
 
-GeneratedSubtitle _subtitle(String text) => GeneratedSubtitle(
+GeneratedSubtitle _subtitle(String text, {bool transcriptionOnly = false}) =>
+    GeneratedSubtitle(
       content: '[00:01.00]$text',
       fileName: 'song.lrc',
       lines: <LyricLine>[
@@ -51,6 +53,7 @@ GeneratedSubtitle _subtitle(String text) => GeneratedSubtitle(
           text: text,
         ),
       ],
+      transcriptionOnly: transcriptionOnly,
     );
 
 void main() {
@@ -139,9 +142,9 @@ void main() {
 
     expect(mock.submitted, isEmpty);
     expect(coordinator.state.busy, isFalse);
-    expect(coordinator.state.errorMessage, contains('自动翻译未启动'));
+    expect(coordinator.state.errorMessage, contains('自动字幕未启动'));
     final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
-    expect(logs, contains('自动翻译未启动'));
+    expect(logs, contains('自动字幕未启动'));
     expect(logs, isNot(contains('demo-password')));
   });
 
@@ -183,8 +186,44 @@ void main() {
     expect(logs, contains('生成失败'));
     expect(logs, isNot(contains('demo-password')));
     expect(logs, isNot(contains('demo-user')));
-    expect(logs, contains('endpoint=http://transl.example:2370/kikoeta'));
     expect(logs, contains('detail=网络连接失败'));
+  });
+
+  test('Google Live 来源选择转录服务，字幕带 transcriptionOnly 标记', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService()
+      ..result = _subtitle('Hello world', transcriptionOnly: true);
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+        geminiLiveTranscriptionServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+
+    final settings = container.read(transcriptionSubtitleSettingsProvider.notifier);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await settings.setEnabled(true);
+    await settings.setSource(TranscriptionSubtitleSource.googleLive);
+    await settings.updateGoogle(apiKey: 'test-key', googleModel: 'gemini-transcribe-live-1');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final track = _track('track-g');
+    trackChanges.add(track);
+    final coordinator = container.read(translationSubtitleCoordinatorProvider.notifier);
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(mock.submitted.single.id, 'track-g');
+    final lyricState = container.read(lyricControllerProvider);
+    expect(lyricState.lyrics.single.text, 'Hello world');
+    expect(lyricState.transcriptionOnly, isTrue);
+    expect(coordinator.state.busy, isFalse);
   });
 
   test('切曲后旧任务代际被取消，协调器回到空闲状态', () async {

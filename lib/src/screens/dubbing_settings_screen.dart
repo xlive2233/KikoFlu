@@ -25,6 +25,8 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
   late TextEditingController _translBaseUrlController;
   late TextEditingController _translUsernameController;
   late TextEditingController _translPasswordController;
+  late TextEditingController _googleApiKeyController;
+  bool _googleKeyObscured = true;
   late final TranscriptionSubtitleSettingsNotifier _translNotifier;
   Timer? _translSaveTimer;
 
@@ -36,6 +38,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     _translBaseUrlController = TextEditingController(text: transl.baseUrl);
     _translUsernameController = TextEditingController(text: transl.username);
     _translPasswordController = TextEditingController(text: transl.password);
+    _googleApiKeyController = TextEditingController(text: transl.googleApiKey);
     Future.microtask(_refreshModelStatus);
   }
 
@@ -46,6 +49,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     _translBaseUrlController.dispose();
     _translUsernameController.dispose();
     _translPasswordController.dispose();
+    _googleApiKeyController.dispose();
     super.dispose();
   }
 
@@ -143,11 +147,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
     _translSaveTimer = Timer(const Duration(milliseconds: 450), _persistTransl);
   }
 
-  Future<void> _persistTransl() {
-    return _translNotifier.updateConnection(
+  Future<void> _persistTransl() async {
+    await _translNotifier.updateConnection(
       baseUrl: _translBaseUrlController.text.trim(),
       username: _translUsernameController.text.trim(),
       password: _translPasswordController.text,
+    );
+    await _translNotifier.updateGoogle(
+      apiKey: _googleApiKeyController.text.trim(),
     );
   }
 
@@ -305,80 +312,157 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      '服务连接',
+                      '字幕来源',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _translBaseUrlController,
-                      onChanged: (_) => _scheduleTranslPersist(),
-                      decoration: const InputDecoration(
-                        labelText: '服务地址',
-                        hintText: 'http://服务地址:端口',
-                        border: OutlineInputBorder(),
-                      ),
-                      keyboardType: TextInputType.url,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _translUsernameController,
-                      onChanged: (_) => _scheduleTranslPersist(),
-                      decoration: const InputDecoration(
-                        labelText: '用户名',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _translPasswordController,
-                      onChanged: (_) => _scheduleTranslPersist(),
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: '密码',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: transl.sourceLang,
-                            decoration: const InputDecoration(labelText: '源语言'),
-                            items: const [
-                              DropdownMenuItem(value: 'ja', child: Text('日语')),
-                              DropdownMenuItem(value: 'en', child: Text('英语')),
-                              DropdownMenuItem(value: 'ko', child: Text('韩语')),
-                              DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
-                            ],
-                            onChanged: (value) => ref
-                                .read(transcriptionSubtitleSettingsProvider.notifier)
-                                .setLanguages(sourceLang: value),
-                          ),
+                    DropdownButtonFormField<TranscriptionSubtitleSource>(
+                      initialValue: transl.source,
+                      decoration: const InputDecoration(labelText: '字幕来源'),
+                      items: const [
+                        DropdownMenuItem(
+                          value: TranscriptionSubtitleSource.selfHosted,
+                          child: Text('自建听写服务（听写 + 翻译）'),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: transl.targetLang,
-                            decoration: const InputDecoration(labelText: '目标语言'),
-                            items: const [
-                              DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
-                              DropdownMenuItem(value: 'en', child: Text('英语')),
-                              DropdownMenuItem(value: 'ja', child: Text('日语')),
-                              DropdownMenuItem(value: 'ko', child: Text('韩语')),
-                            ],
-                            onChanged: (value) => ref
-                                .read(transcriptionSubtitleSettingsProvider.notifier)
-                                .setLanguages(targetLang: value),
-                          ),
+                        DropdownMenuItem(
+                          value: TranscriptionSubtitleSource.googleLive,
+                          child: Text('Google AI Studio Live（仅原文转录）'),
                         ),
                       ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        ref
+                            .read(transcriptionSubtitleSettingsProvider.notifier)
+                            .setSource(value);
+                      },
                     ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '翻译由服务端完成，App 不配置翻译模型 Key；本机保存的地址与凭据不会写入日志。',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
+                    const SizedBox(height: 12),
+                    if (transl.isGoogleLive) ...[
+                      TextFormField(
+                        controller: _googleApiKeyController,
+                        onChanged: (_) => _scheduleTranslPersist(),
+                        obscureText: _googleKeyObscured,
+                        decoration: InputDecoration(
+                          labelText: 'Google API Key',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(
+                              () => _googleKeyObscured = !_googleKeyObscured,
+                            ),
+                            icon: Icon(
+                              _googleKeyObscured
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                          ),
+                        ),
+                        keyboardType: TextInputType.visiblePassword,
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: transl.googleModel,
+                        decoration: const InputDecoration(labelText: '转录模型'),
+                        items: kGoogleTranscriptionModels
+                            .map((model) => DropdownMenuItem(
+                                  value: model,
+                                  child: Text(model),
+                                ))
+                            .toList(),
+                        onChanged: (value) => ref
+                            .read(transcriptionSubtitleSettingsProvider.notifier)
+                            .updateGoogle(googleModel: value),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: transl.sourceLang,
+                        decoration: const InputDecoration(labelText: '识别语言'),
+                        items: const [
+                          DropdownMenuItem(value: 'ja', child: Text('日语')),
+                          DropdownMenuItem(value: 'en', child: Text('英语')),
+                          DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                          DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                        ],
+                        onChanged: (value) => ref
+                            .read(transcriptionSubtitleSettingsProvider.notifier)
+                            .setLanguages(sourceLang: value),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        '仅转录歌曲原文，不调用翻译、不参与配音朗读；API Key 只保存在本机，不写入日志或报告。',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ] else ...[
+                      TextFormField(
+                        controller: _translBaseUrlController,
+                        onChanged: (_) => _scheduleTranslPersist(),
+                        decoration: const InputDecoration(
+                          labelText: '服务地址',
+                          hintText: 'http://服务地址:端口',
+                          border: OutlineInputBorder(),
+                        ),
+                        keyboardType: TextInputType.url,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _translUsernameController,
+                        onChanged: (_) => _scheduleTranslPersist(),
+                        decoration: const InputDecoration(
+                          labelText: '用户名',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _translPasswordController,
+                        onChanged: (_) => _scheduleTranslPersist(),
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: '密码',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: transl.sourceLang,
+                              decoration: const InputDecoration(labelText: '源语言'),
+                              items: const [
+                                DropdownMenuItem(value: 'ja', child: Text('日语')),
+                                DropdownMenuItem(value: 'en', child: Text('英语')),
+                                DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                                DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                              ],
+                              onChanged: (value) => ref
+                                  .read(transcriptionSubtitleSettingsProvider.notifier)
+                                  .setLanguages(sourceLang: value),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: transl.targetLang,
+                              decoration: const InputDecoration(labelText: '目标语言'),
+                              items: const [
+                                DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                                DropdownMenuItem(value: 'en', child: Text('英语')),
+                                DropdownMenuItem(value: 'ja', child: Text('日语')),
+                                DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                              ],
+                              onChanged: (value) => ref
+                                  .read(transcriptionSubtitleSettingsProvider.notifier)
+                                  .setLanguages(targetLang: value),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        '翻译由服务端完成，App 不配置翻译模型 Key；本机保存的地址与凭据不会写入日志。',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
                   ],
                 ),
               ),
