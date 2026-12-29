@@ -14,7 +14,7 @@ import 'package:kikoeru_flutter/src/services/log_service.dart';
 import 'package:kikoeru_flutter/src/services/storage_service.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_database.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_library_service.dart';
-import 'package:kikoeru_flutter/src/services/transcription/gemini_live_transcription_service.dart';
+import 'package:kikoeru_flutter/src/services/transcription/gemini_batch_transcription_service.dart';
 import 'package:kikoeru_flutter/src/services/translation_subtitle/translation_subtitle_service.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -38,6 +38,7 @@ class _MockService implements TranslationSubtitleServiceBase {
     required TranscriptionSubtitleSettings settings,
     required Map<String, String> sourceHeaders,
     bool Function()? isAlive,
+    void Function(SubtitleGenerationStage)? onStage,
   }) async {
     submitted.add(track);
     return result;
@@ -75,11 +76,10 @@ Future<void> _enableGoogleLive(ProviderContainer container) async {
   final settings =
       container.read(transcriptionSubtitleSettingsProvider.notifier);
   await Future<void>.delayed(const Duration(milliseconds: 30));
-  await settings.setEnabled(true);
   await settings.setSource(TranscriptionSubtitleSource.googleLive);
   await settings.updateGoogle(
     apiKey: 'test-key',
-    googleModel: 'gemini-transcribe-live-1',
+    googleModel: 'gemini-transcribe-1',
   );
   await Future<void>.delayed(const Duration(milliseconds: 20));
 }
@@ -115,7 +115,7 @@ void main() {
       overrides: [
         currentTrackProvider.overrideWith((ref) => trackChanges.stream),
         translationSubtitleServiceProvider.overrideWithValue(mock),
-        geminiLiveTranscriptionServiceProvider.overrideWithValue(mock),
+        geminiTranscriptionServiceProvider.overrideWithValue(mock),
       ],
     );
     addTearDown(() async {
@@ -124,7 +124,9 @@ void main() {
     });
     await _enableGoogleLive(container);
 
+    final currentTrack = container.read(currentTrackProvider.future);
     trackChanges.add(track);
+    await currentTrack;
     await Future<void>.delayed(const Duration(milliseconds: 20));
     await container
         .read(translationSubtitleCoordinatorProvider.notifier)
@@ -167,7 +169,7 @@ void main() {
       overrides: [
         currentTrackProvider.overrideWith((ref) => nextTrackChanges.stream),
         translationSubtitleServiceProvider.overrideWithValue(mock),
-        geminiLiveTranscriptionServiceProvider.overrideWithValue(mock),
+        geminiTranscriptionServiceProvider.overrideWithValue(mock),
       ],
     );
     addTearDown(() async {

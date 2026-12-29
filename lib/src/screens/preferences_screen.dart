@@ -431,15 +431,6 @@ class PreferencesScreen extends ConsumerWidget {
                 onTap: () => _showTranslationTargetLanguageDialog(context, ref),
               ),
               SettingsSwitchTile(
-                icon: Icons.translate,
-                title: S.of(context).autoTranslateLyrics,
-                subtitle: S.of(context).autoTranslateLyricsDesc,
-                value: ref.watch(autoTranslateLyricsProvider),
-                onChanged: (enabled) => ref
-                    .read(autoTranslateLyricsProvider.notifier)
-                    .setEnabled(enabled),
-              ),
-              SettingsSwitchTile(
                 icon: Icons.save_alt,
                 title: S.of(context).autoSaveTranslatedLyrics,
                 subtitle: S.of(context).autoSaveTranslatedLyricsDesc,

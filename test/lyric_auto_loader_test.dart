@@ -47,63 +47,52 @@ AudioTrack _track(String hash, String title) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('automatic lyrics translation is opt-in and ignores superseded tracks', () async {
+  test('自动翻译被强制关闭，加载与切歌都不会调用翻译服务', () async {
     SharedPreferences.setMockInitialValues({
-      'locale_language':'zh',
-      'auto_save_translated_lyrics':false,
+      'locale_language': 'zh',
+      'auto_translate_lyrics': true,
+      'auto_save_translated_lyrics': false,
     });
     final directory = await Directory.systemTemp.createTemp('lyrics-auto-');
     final file = await File('${directory.path}/song.lrc').writeAsString('[00:01.00]hello world');
-    addTearDown(()=>directory.delete(recursive:true));
-    final track = _track('1','song.mp3');
+    addTearDown(() => directory.delete(recursive: true));
+    final track = _track('1', 'song.mp3');
     final changes = StreamController<AudioTrack?>();
-    final pending = Completer<String>();
-    final called = Completer<void>();
     var count = 0;
     final service = TranslationService.forTesting((text) async {
       count++;
-      if (!called.isCompleted) called.complete();
-      return pending.future;
+      return '[1] 你好世界';
     });
-    final container = ProviderContainer(overrides:[
-      currentTrackProvider.overrideWith((ref)=>changes.stream),
+    final container = ProviderContainer(overrides: [
+      currentTrackProvider.overrideWith((ref) => changes.stream),
       lyricTranslationServiceProvider.overrideWithValue(service),
-      subtitleLibraryPriorityProvider.overrideWith((ref)=>_SubtitlePriorityNotifier()),
+      subtitleLibraryPriorityProvider.overrideWith((ref) => _SubtitlePriorityNotifier()),
     ]);
-    addTearDown(() async {container.dispose();await changes.close();});
+    addTearDown(() async { container.dispose(); await changes.close(); });
     final current = container.read(currentTrackProvider.future);
     changes.add(track);
     await current;
     final controller = container.read(lyricControllerProvider.notifier);
     final files = [
-      {'type':'audio','title':'song.mp3','hash':'1'},
-      {'type':'text','title':'song.lrc','localPath':file.path}
+      {'type': 'audio', 'title': 'song.mp3', 'hash': '1'},
+      {'type': 'text', 'title': 'song.lrc', 'localPath': file.path}
     ];
-    await controller.loadLyricForTrack(track,files);
-    await Future<void>.delayed(Duration.zero);
-    expect(container.read(autoTranslateLyricsProvider),isFalse);
-    expect(count,0);
+    await controller.loadLyricForTrack(track, files);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(container.read(autoTranslateLyricsProvider), isFalse);
+    expect(count, 0);
+
     await container.read(autoTranslateLyricsProvider.notifier).setEnabled(true);
-    await controller.loadLyricForTrack(track,files);
-    await called.future.timeout(const Duration(seconds:3));
-    await controller.loadLyricForTrack(track,files);
-    await Future<void>.delayed(Duration.zero);
-    expect(count,1);
-    changes.add(_track('2','other.mp3'));
-    await Future<void>.delayed(Duration.zero);
-    pending.complete('[1] 你好世界');
-    for(var i=0;i<5;i++) {
-      await Future<void>.delayed(Duration.zero);
-    }
-    expect(container.read(lyricControllerProvider).isTranslated,isFalse);
-    changes.add(track);
-    await Future<void>.delayed(Duration.zero);
-    await controller.loadLyricForTrack(track,files);
-    for(var i=0;i<5;i++) {
-      await Future<void>.delayed(Duration.zero);
-    }
-    expect(container.read(lyricControllerProvider).displayLyrics.single.text,'你好世界');
-    expect(count,1);
+    expect(await container.read(autoTranslateLyricsProvider.notifier).resolvedEnabled(), isFalse);
+    expect(container.read(autoTranslateLyricsProvider), isFalse);
+    await controller.loadLyricForTrack(track, files);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(count, 0);
+    expect(container.read(lyricControllerProvider).isTranslated, isFalse);
+
+    changes.add(_track('2', 'other.mp3'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(count, 0);
   });
   test('auto loader refreshes local subtitles when offline track changes',
       () async {

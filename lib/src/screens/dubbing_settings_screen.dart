@@ -290,27 +290,22 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          SettingsSectionList(
-            children: [
-              SettingsSwitchTile(
-                icon: Icons.subtitles_outlined,
-                title: '无字幕自动翻译字幕',
-                subtitle: '曲目缺少字幕时自动提交听写与翻译任务；失败时保持原流程',
-                value: transl.enabled,
-                onChanged: (enabled) => ref
-                    .read(transcriptionSubtitleSettingsProvider.notifier)
-                    .setEnabled(enabled),
-              ),
-            ],
-          ),
-          if (transl.enabled) ...[
-            const SizedBox(height: 16),
-            SettingsSectionCard(
+          SettingsSectionCard(
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Text(
+                      'AI 翻译字幕（仅手动触发）',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '不会随播放、切歌或无字幕自动触发，也不会自动调用 Gemini 或 Index 接口。只有播放页点击“AI 翻译字幕”按钮才会开始整批转录与翻译；处理期间所有重复点击和切歌都不会并发执行。',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 16),
                     const Text(
                       '字幕来源',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -326,7 +321,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         ),
                         DropdownMenuItem(
                           value: TranscriptionSubtitleSource.googleLive,
-                          child: Text('Google AI Studio Live（听写 + Index 中文翻译）'),
+                          child: Text('Google AI Studio 整批转录（听写 + Index 中文翻译）'),
                         ),
                       ],
                       onChanged: (value) {
@@ -361,7 +356,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
                         initialValue: transl.googleModel,
-                        decoration: const InputDecoration(labelText: '转录模型'),
+                        decoration: const InputDecoration(labelText: '整批转录模型'),
                         items: kGoogleTranscriptionModels
                             .map((model) => DropdownMenuItem(
                                   value: model,
@@ -388,7 +383,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '直连 Gemini Live 听写原文，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
+                        '播放页手动点击“AI 翻译字幕”后，将整首音频上传到 Gemini 整批转录模型（暂停/切后台不会中断），随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。不会自动翻译。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ] else ...[
@@ -467,7 +462,6 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                 ),
               ),
             ),
-          ],
           const SizedBox(height: 16),
           SettingsSectionCard(
             child: Padding(

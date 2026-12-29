@@ -37,7 +37,6 @@ AudioTrack _track() => const AudioTrack(
     );
 
 TranscriptionSubtitleSettings _settings() => const TranscriptionSubtitleSettings(
-      enabled: true,
       baseUrl: 'http://transl.example:2370',
       username: 'demo-user',
       password: 'demo-password',
@@ -46,7 +45,6 @@ TranscriptionSubtitleSettings _settings() => const TranscriptionSubtitleSettings
     );
 
 TranscriptionSubtitleSettings _prefixSettings() => TranscriptionSubtitleSettings(
-      enabled: true,
       baseUrl: 'https://example.test/kikoeta/',
       username: 'demo-user',
       password: 'demo-password',

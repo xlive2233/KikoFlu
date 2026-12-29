@@ -526,9 +526,21 @@ final autoSaveTranslatedLyricsProvider =
   return AutoSaveTranslatedLyricsNotifier();
 });
 
+/// 已强制关闭的自动翻译开关：忽略历史持久化值和任何 setEnabled 调用，
+/// 保证播放、切歌或无字幕时都不会自动触发翻译。
+class DisabledLyricTranslationPreference extends StateNotifier<bool> {
+  DisabledLyricTranslationPreference() : super(false);
+
+  Future<bool> resolvedEnabled() async => false;
+
+  Future<void> setEnabled(bool enabled) async {
+    state = false;
+  }
+}
+
 final autoTranslateLyricsProvider =
-    StateNotifierProvider<LyricTranslationPreference, bool>((ref) {
-  return LyricTranslationPreference(key: 'auto_translate_lyrics', initial: false);
+    StateNotifierProvider<DisabledLyricTranslationPreference, bool>((ref) {
+  return DisabledLyricTranslationPreference();
 });
 
 /// 翻译语言设置

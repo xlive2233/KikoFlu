@@ -22,7 +22,7 @@ class GeneratedSubtitle {
   final String fileName;
   final List<LyricLine> lines;
 
-  /// Google Live 听写并在 App 内翻译：跳过自动翻译，中文结果仍参与本地 TTS 配音。
+  /// Gemini 整批听写并在 App 内翻译：跳过自动翻译，中文结果仍参与本地 TTS 配音。
   final bool transcriptionOnly;
 }
 
@@ -42,12 +42,20 @@ class TranslationSubtitleException implements Exception {
       'TranslationSubtitleException(reason: $reason, statusCode: $statusCode, message: $message)';
 }
 
+enum SubtitleGenerationStage {
+  preparingAudio,
+  uploadingAudio,
+  transcribing,
+  translating,
+}
+
 abstract class TranslationSubtitleServiceBase {
   Future<GeneratedSubtitle?> generate({
     required AudioTrack track,
     required TranscriptionSubtitleSettings settings,
     required Map<String, String> sourceHeaders,
     bool Function()? isAlive,
+    void Function(SubtitleGenerationStage)? onStage,
   });
 }
 
@@ -80,6 +88,7 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
     required TranscriptionSubtitleSettings settings,
     required Map<String, String> sourceHeaders,
     bool Function()? isAlive,
+    void Function(SubtitleGenerationStage)? onStage,
   }) async {
     bool stillAlive() => isAlive == null || isAlive();
     try {

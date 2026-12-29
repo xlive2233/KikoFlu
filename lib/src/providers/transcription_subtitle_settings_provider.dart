@@ -1,24 +1,23 @@
-// 无字幕自动听写/翻译字幕的本地配置。所有敏感地址与凭据只保存在本机，
+// AI 整批翻译字幕的本地配置（仅播放页手动触发，不自动运行）。所有敏感地址与凭据只保存在本机，
 // 不写入日志、文档或 Release 说明；测试仅使用假地址与 mock。
 import "dart:convert";
 
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
-/// 字幕来源：自建听写服务（听写 + 翻译）或 Google AI Studio Live（Gemini 听写 + App 内 Index 翻译）。
+/// 字幕来源：自建听写服务（听写 + 翻译）或 Google AI Studio 整批转录（Gemini 整批听写 + App 内 Index 翻译）。
 enum TranscriptionSubtitleSource {
   selfHosted,
   googleLive,
 }
 
-/// 允许选择的 Google Live 转录模型。
-/// 官方当前推荐且免费层可用的模型为 gemini-transcribe-live-1；
-/// 上一代 gemini-3.5-transcribe-live 已按官方 pricing 建议不再提供，避免误选。
+/// 允许选择的 Google 整批转录模型：仅保留官方推荐且免费层额度更高的
+/// gemini-transcribe-1（Interactions API + Files API，带 word_info 时间戳）。
 const List<String> kGoogleTranscriptionModels = <String>[
-  "gemini-transcribe-live-1",
+  "gemini-transcribe-1",
 ];
 
-const String _defaultGoogleModel = "gemini-transcribe-live-1";
+const String _defaultGoogleModel = "gemini-transcribe-1";
 
 TranscriptionSubtitleSource _sourceFromJson(Object? raw) {
   return raw?.toString() == "googleLive"
@@ -27,7 +26,6 @@ TranscriptionSubtitleSource _sourceFromJson(Object? raw) {
 }
 
 class TranscriptionSubtitleSettings {
-  final bool enabled;
   final TranscriptionSubtitleSource source;
   final String baseUrl;
   final String username;
@@ -38,7 +36,6 @@ class TranscriptionSubtitleSettings {
   final String googleModel;
 
   const TranscriptionSubtitleSettings({
-    this.enabled = false,
     this.source = TranscriptionSubtitleSource.selfHosted,
     this.baseUrl = "",
     this.username = "",
@@ -57,11 +54,10 @@ class TranscriptionSubtitleSettings {
 
   bool get isGoogleLive => source == TranscriptionSubtitleSource.googleLive;
 
-  /// 开关开启后按来源分支校验：
+  /// 手动点击时按来源分支校验：
   /// - 自建：地址、用户名、密码均需填写；
   /// - Google：API Key 非空且模型在允许列表内。
   bool get canSubmit {
-    if (!enabled) return false;
     switch (source) {
       case TranscriptionSubtitleSource.selfHosted:
         return hasValidEndpoint &&
@@ -74,7 +70,6 @@ class TranscriptionSubtitleSettings {
   }
 
   TranscriptionSubtitleSettings copyWith({
-    bool? enabled,
     TranscriptionSubtitleSource? source,
     String? baseUrl,
     String? username,
@@ -85,7 +80,6 @@ class TranscriptionSubtitleSettings {
     String? googleModel,
   }) {
     return TranscriptionSubtitleSettings(
-      enabled: enabled ?? this.enabled,
       source: source ?? this.source,
       baseUrl: baseUrl ?? this.baseUrl,
       username: username ?? this.username,
@@ -99,7 +93,6 @@ class TranscriptionSubtitleSettings {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      "enabled": enabled,
       "source": source.name,
       "baseUrl": baseUrl.trim(),
       "username": username.trim(),
@@ -115,7 +108,6 @@ class TranscriptionSubtitleSettings {
     if (json == null) return const TranscriptionSubtitleSettings();
     final model = json["googleModel"]?.toString() ?? _defaultGoogleModel;
     return TranscriptionSubtitleSettings(
-      enabled: json["enabled"] == true,
       source: _sourceFromJson(json["source"]),
       baseUrl: json["baseUrl"]?.toString() ?? "",
       username: json["username"]?.toString() ?? "",
@@ -168,9 +160,6 @@ class TranscriptionSubtitleSettingsNotifier
       // 本机写入失败时保留内存状态，沿用现有设置容错风格。
     }
   }
-
-  Future<void> setEnabled(bool enabled) =>
-      _persist(state.copyWith(enabled: enabled));
 
   Future<void> setSource(TranscriptionSubtitleSource source) =>
       _persist(state.copyWith(source: source));

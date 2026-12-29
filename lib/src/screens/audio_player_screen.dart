@@ -435,6 +435,8 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 LyricDisplay(albumName: track.album),
+                                const SizedBox(height: 8),
+                                const TranslationSubtitleStatusBanner(compact: true),
                               ],
                             ),
                           ),
@@ -689,6 +691,14 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
                       FullLyricDisplay(
                         seekingPosition: _seekingPosition,
                       ),
+                      const Positioned(
+                        left: 16,
+                        right: 16,
+                        bottom: 16,
+                        child: Center(
+                          child: TranslationSubtitleStatusBanner(compact: true),
+                        ),
+                      ),
                     ],
                   );
                 },
@@ -833,7 +843,7 @@ class _AudioPlayerScreenState extends ConsumerState<AudioPlayerScreen> {
           left: 16,
           right: 16,
           bottom: 96,
-          child: Center(child: TranslationSubtitleStatusBanner()),
+          child: Center(child: TranslationSubtitleStatusBanner(compact: true)),
         ),
         Positioned(
           right: 16,

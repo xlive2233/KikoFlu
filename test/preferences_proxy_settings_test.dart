@@ -93,25 +93,16 @@ void main() {
     expect(prefs.getInt('preload_next_custom_seconds'), 60);
   });
 
-  testWidgets('playback translation requires opt-in and persists', (tester) async {
+  testWidgets('playback auto translation switch is removed and forced off', (tester) async {
     await tester.pumpWidget(_testApp());
     await tester.pumpAndSettle();
     final tile = find.widgetWithText(
       SwitchListTile,
       'Translate lyrics on playback',
     );
-    await tester.scrollUntilVisible(
-      tile,
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    expect(tile, findsNothing);
     final prefs = await SharedPreferences.getInstance();
-    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
-    expect(prefs.getBool('auto_translate_lyrics'), isTrue);
+    expect(prefs.getBool('auto_translate_lyrics') ?? false, isFalse);
   });
 
   testWidgets('translated lyrics auto-save switch toggles and persists', (

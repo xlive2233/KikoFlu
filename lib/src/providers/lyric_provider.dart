@@ -18,8 +18,6 @@ import '../services/log_service.dart';
 import '../utils/encoding_utils.dart';
 import '../services/server_lyric_service.dart';
 import '../services/translation_service.dart';
-import '../providers/translation_subtitle_coordinator.dart';
-import '../providers/transcription_subtitle_settings_provider.dart';
 import '../services/translation_subtitle/translation_subtitle_service.dart';
 import '../services/subtitle_translation.dart';
 import '../services/storage_service.dart';
@@ -234,12 +232,6 @@ class LyricController extends StateNotifier<LyricState> {
   }
 
 
-  void _maybeGenerateMissingLyrics(AudioTrack track) {
-    unawaited(
-      ref.read(translationSubtitleCoordinatorProvider.notifier).startFor(track),
-    );
-  }
-
   String _lyricTrackKey(AudioTrack track) => [
     track.hash ?? '',
     track.workId ?? '',
@@ -305,7 +297,6 @@ class LyricController extends StateNotifier<LyricState> {
           requestId,
           LyricState(lyrics: [], isLoading: false),
         );
-        _maybeGenerateMissingLyrics(track);
         return;
       }
 
@@ -335,7 +326,6 @@ class LyricController extends StateNotifier<LyricState> {
           requestId,
           LyricState(lyrics: [], isLoading: false),
         );
-        _maybeGenerateMissingLyrics(track);
         return;
       }
 
@@ -421,32 +411,6 @@ class LyricController extends StateNotifier<LyricState> {
           error: '加载字幕失败: $e',
         ),
       );
-    } finally {
-      if (_isCurrentLoadRequest(requestId) && !state.isLoading &&
-          state.lyrics.isNotEmpty && state.error == null) {
-        unawaited(_autoTranslate(track, requestId));
-      }
-    }
-  }
-
-  Future<void> _autoTranslate(AudioTrack track, int requestId) async {
-    try {
-      // 听写+内置翻译字幕不进入自动翻译；Google 听写来源的自动加载路径同样跳过。
-      if (state.transcriptionOnly) return;
-      final translSettings = ref.read(transcriptionSubtitleSettingsProvider);
-      if (translSettings.enabled && translSettings.isGoogleLive) return;
-      final enabled = await ref.read(autoTranslateLyricsProvider.notifier).resolvedEnabled();
-      if (!enabled || !_isCurrentLoadRequest(requestId)) return;
-      final locale = await ref.read(lyricTranslationServiceProvider).targetLocale();
-      if (!_isCurrentLoadRequest(requestId) || state.isTranslated ||
-          !ref.read(autoTranslateLyricsProvider) ||
-          !_isSameTrack(track, ref.read(currentTrackProvider).value) ||
-          (locale != null && !state.needsTranslation(locale))) {
-        return;
-      }
-      await translateAndSaveCurrentLyrics(automatic: true);
-    } catch (error) {
-      _log.captureOutput('[Lyric] 自动翻译失败，保留原字幕: $error');
     }
   }
 
@@ -663,7 +627,6 @@ class LyricController extends StateNotifier<LyricState> {
   // 清空字幕
   void clearLyrics() {
     _beginLoadRequest();
-    ref.read(translationSubtitleCoordinatorProvider.notifier).cancelForTrack(null);
     state = LyricState();
   }
 
@@ -672,7 +635,6 @@ class LyricController extends StateNotifier<LyricState> {
     required AudioTrack track,
     required GeneratedSubtitle subtitle,
   }) async {
-    if (!_isSameTrack(ref.read(currentTrackProvider).value, track)) return;
     if (subtitle.lines.isEmpty) return;
 
     final hash = (track.hash?.trim().isNotEmpty ?? false) ? track.hash! : track.id;
@@ -715,8 +677,7 @@ class LyricController extends StateNotifier<LyricState> {
           bytes: utf8.encode(subtitle.content),
           sourcePath: sourcePath,
           workDirPath: workDirPath,
-          stillCurrent: () =>
-              _isSameTrack(ref.read(currentTrackProvider).value, track),
+          stillCurrent: () => true,
         );
         _log.captureOutput(
             '[Lyric] 生成字幕已保存到字幕库: workId=$workId, path=$savedPath');
@@ -724,8 +685,7 @@ class LyricController extends StateNotifier<LyricState> {
         savedPath = await SubtitleLibraryService.saveSubtitleBytes(
           "$name.$extension",
           utf8.encode(subtitle.content),
-          stillCurrent: () =>
-              _isSameTrack(ref.read(currentTrackProvider).value, track),
+          stillCurrent: () => true,
         );
       }
     } catch (error) {
@@ -734,6 +694,11 @@ class LyricController extends StateNotifier<LyricState> {
       // 保存失败保留明确日志，同时不阻断本次内存展示与文本缓存。
     }
 
+    if (!_isSameTrack(ref.read(currentTrackProvider).value, track)) {
+      _log.captureOutput(
+          '[Lyric] 字幕已保存到对应曲目，当前曲目已切换，不覆盖当前歌词');
+      return;
+    }
     state = LyricState(
       lyrics: subtitle.lines,
       isLoading: false,
@@ -765,7 +730,7 @@ class LyricController extends StateNotifier<LyricState> {
   }
 
   /// 翻译当前播放字幕，完成后立即显示翻译，并按偏好设置保存到字幕库。
-  Future<String?> translateAndSaveCurrentLyrics({bool automatic = false}) async {
+  Future<String?> translateAndSaveCurrentLyrics() async {
     if (state.lyrics.isEmpty || state.isTranslating) return null;
 
     if (state.isTranslated) {
@@ -780,7 +745,6 @@ class LyricController extends StateNotifier<LyricState> {
 
     bool stillCurrent() =>
         _isCurrentTranslationRequest(requestId) &&
-        (!automatic || ref.read(autoTranslateLyricsProvider)) &&
         _isSameTrack(currentTrack, ref.read(currentTrackProvider).value);
 
     state = state.copyWith(

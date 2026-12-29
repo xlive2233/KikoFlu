@@ -11,7 +11,6 @@ import 'package:kikoeru_flutter/src/providers/lyric_provider.dart';
 import 'package:kikoeru_flutter/src/providers/settings_provider.dart';
 import 'package:kikoeru_flutter/src/services/storage_service.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_database.dart';
-import 'package:kikoeru_flutter/src/services/subtitle_library_access.dart';
 import 'package:kikoeru_flutter/src/services/subtitle_library_service.dart';
 import 'package:kikoeru_flutter/src/services/translation_service.dart';
 // ignore: depend_on_referenced_packages
@@ -31,7 +30,7 @@ void main() {
   sqfliteFfiInit();
 
   test(
-    'queued auto-save respects opt-out and keeps multiline cues on retry',
+    '自动翻译被强制关闭，手动翻译保存保留多行字幕 cue',
     () async {
       final temp = await Directory.systemTemp.createTemp('kiko-subtitle-save-');
       final provider = PathProviderPlatform.instance;
@@ -72,38 +71,16 @@ void main() {
       );
       addTearDown(container.dispose);
       await container.read(currentTrackProvider.future);
-      final settings = container.read(autoTranslateLyricsProvider.notifier);
-      expect(await settings.resolvedEnabled(), isTrue);
       final controller = container.read(lyricControllerProvider.notifier);
+      final settings = container.read(autoTranslateLyricsProvider.notifier);
+      expect(await settings.resolvedEnabled(), isFalse);
+      await settings.setEnabled(true);
+      expect(await settings.resolvedEnabled(), isFalse);
       await controller.loadLyricManually({
         'title': 'song.vtt',
         'localPath': file.path,
       });
-      final release = Completer<void>();
-      final lock = SubtitleLibraryAccess.run(() => release.future);
-      final pending = controller.translateAndSaveCurrentLyrics(automatic: true);
-      for (
-        var i = 0;
-        i < 60 && container.read(lyricControllerProvider).translatedCount < 3;
-        i++
-      ) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
-      expect(container.read(lyricControllerProvider).translatedCount, 3);
-      await settings.setEnabled(false);
-      release.complete();
-      await lock;
-      expect(await pending, isNull);
-      expect(container.read(lyricControllerProvider).isTranslating, isFalse);
       expect(container.read(lyricControllerProvider).isTranslated, isFalse);
-      final root = await SubtitleLibraryService.getSubtitleLibraryDirectory();
-      expect(
-        root
-            .listSync(recursive: true)
-            .whereType<File>()
-            .where((f) => f.path.contains('song')),
-        isEmpty,
-      );
 
       final path = await controller.translateAndSaveCurrentLyrics();
       expect(path, endsWith('.vtt'));
