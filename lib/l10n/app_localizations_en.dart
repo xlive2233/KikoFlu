@@ -2709,7 +2709,7 @@ class SEn extends S {
 
   @override
   String get importFolderDesc =>
-      'Preserves folder structure, imports only subtitle files';
+      'Preserves folders; imports subtitles, ZIP and nested ZIP recursively; same-name files are overwritten by later imports';
 
   @override
   String get importArchive => 'Import Archive';

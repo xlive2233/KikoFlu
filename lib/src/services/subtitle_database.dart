@@ -16,6 +16,7 @@ class SubtitleFileRecord {
     this.fileSize = 0,
     this.modifiedAt,
     this.normalizedName,
+    this.updateExisting = false,
   });
   final int? id;
   final String fileName;
@@ -25,6 +26,10 @@ class SubtitleFileRecord {
   final int fileSize;
   final String? modifiedAt;
   final String? normalizedName;
+
+  /// 导入覆盖同名旧文件时，只更新大小与修改时间，保留旧行的 id、
+  /// 显示名、匹配名和创建时间。
+  final bool updateExisting;
 
   Map<String, Object?> toMap() => {
     'file_name': fileName,
@@ -173,6 +178,36 @@ class SubtitleDatabase {
       record.toMap(),
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
+  }
+
+  /// 批量写入字幕索引：单事务预编译 INSERT OR IGNORE，保持旧行元数据不变。
+  Future<void> insertFiles(List<SubtitleFileRecord> records) async {
+    if (records.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final record in records) {
+        if (record.updateExisting) {
+          final updated = await txn.update(
+            'subtitle_files',
+            {'file_size': record.fileSize, 'modified_at': record.modifiedAt},
+            where: 'relative_path = ?',
+            whereArgs: [record.relativePath],
+          );
+          if (updated > 0) continue;
+        }
+        await txn.insert(
+          'subtitle_files',
+          record.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    });
+  }
+
+  Future<Set<String>> getAllRelativePaths() async {
+    final db = await database;
+    final rows = await db.query('subtitle_files', columns: ['relative_path']);
+    return rows.map((row) => row['relative_path'] as String).toSet();
   }
 
   // The BINARY range covers precisely "directory/" and its descendants.

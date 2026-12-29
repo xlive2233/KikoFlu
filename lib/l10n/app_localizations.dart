@@ -4863,7 +4863,7 @@ abstract class S {
   /// No description provided for @importFolderDesc.
   ///
   /// In en, this message translates to:
-  /// **'Preserves folder structure, imports only subtitle files'**
+  /// **'Preserves folders; imports subtitles, ZIP and nested ZIP recursively; same-name files are overwritten by later imports'**
   String get importFolderDesc;
 
   /// No description provided for @importArchive.

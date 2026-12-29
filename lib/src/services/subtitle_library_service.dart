@@ -326,14 +326,41 @@ class SubtitleLibraryService {
     }
   }
 
+  static Future<bool> _folderNeedsLegacyChoice(String path) async {
+    final directory = Directory(path);
+    if (!await directory.exists()) return false;
+    await for (final entity in directory.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File ||
+          p.extension(entity.path).toLowerCase() != '.zip') {
+        continue;
+      }
+      SubtitleZipInput? probe;
+      try {
+        probe = SubtitleZipInput(entity.path);
+        if (SubtitleZipNames.needsLegacyChoice(probe)) return true;
+      } catch (_) {
+        // 损坏压缩包留给正式导入逐条报错，不影响其他字幕。
+      } finally {
+        await probe?.close();
+      }
+    }
+    return false;
+  }
+
   static Future<ImportResult> importFolder({
     void Function(int)? onProgress,
+    Future<SubtitleZipLegacyEncoding?> Function()? selectLegacyEncoding,
   }) async {
     AndroidSubtitleDirectorySelection? android;
     try {
       final String? path;
       if (Platform.isAndroid) {
-        android = await _androidPicker.pick(allowedExtensions: _extensions);
+        android = await _androidPicker.pick(
+          allowedExtensions: [..._extensions, 'zip'],
+        );
         path = android?.path;
       } else {
         path = await FilePicker.platform.getDirectoryPath();
@@ -341,8 +368,19 @@ class SubtitleLibraryService {
       if (path == null) {
         return const ImportResult(status: SubtitleImportStatus.cancelled);
       }
+      final sourcePath = path;
+      var legacy = SubtitleZipLegacyEncoding.cp437;
+      if (await _folderNeedsLegacyChoice(sourcePath)) {
+        if (selectLegacyEncoding != null) {
+          final chosen = await selectLegacyEncoding();
+          if (chosen == null) {
+            return const ImportResult(status: SubtitleImportStatus.cancelled);
+          }
+          legacy = chosen;
+        }
+      }
       return await withStorage((s) async {
-        final source = await Directory(path!).resolveSymbolicLinks();
+        final source = await Directory(sourcePath).resolveSymbolicLinks();
         final root = await Directory(s.rootPath).resolveSymbolicLinks();
         if (p.equals(source, root) ||
             p.isWithin(source, root) ||
@@ -350,7 +388,7 @@ class SubtitleLibraryService {
           return const ImportResult(status: SubtitleImportStatus.invalidSource);
         }
         final importer = SubtitleLibraryImport(s, onProgress: onProgress);
-        await importer.folder(s.fs.directory(path));
+        await importer.folder(s.fs.directory(sourcePath), legacy: legacy);
         _cacheUpdateController.add(null);
         return _result(
           importer.imported,

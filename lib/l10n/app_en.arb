@@ -1627,7 +1627,7 @@
   "importSubtitleFile": "Import Subtitle File",
   "supportedSubtitleFormats": "Supports .srt, .vtt, .lrc and other subtitle formats",
   "importFolder": "Import Folder",
-  "importFolderDesc": "Preserves folder structure, imports only subtitle files",
+  "importFolderDesc": "Preserves folders; imports subtitles, ZIP and nested ZIP recursively; same-name files are overwritten by later imports",
   "importArchive": "Import Archive",
   "importArchiveDesc": "Supports password-free ZIP archives.\nFor batch import, compress them into one archive.",
   "subtitleLibraryGuide": "Subtitle Library Usage Guide",

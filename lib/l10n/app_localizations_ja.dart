@@ -2640,7 +2640,8 @@ class SJa extends S {
   String get importFolder => 'フォルダをインポート';
 
   @override
-  String get importFolderDesc => 'フォルダ構造を保持し、字幕ファイルのみインポート';
+  String get importFolderDesc =>
+      'フォルダ構造を保持し、字幕・ZIP・ネストZIPを再帰的にインポート。同名ファイルは後からインポートした内容で上書き';
 
   @override
   String get importArchive => 'アーカイブをインポート';

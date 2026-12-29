@@ -816,7 +816,7 @@
   "importSubtitleFile": "匯入字幕檔案",
   "supportedSubtitleFormats": "支援 .srt, .vtt, .lrc 等字幕格式",
   "importFolder": "匯入資料夾",
-  "importFolderDesc": "保留資料夾結構，僅匯入字幕檔案",
+  "importFolderDesc": "保留資料夾結構，遞迴匯入字幕、ZIP 及巢狀 ZIP；同名檔案以後匯入覆蓋",
   "importArchive": "匯入壓縮檔",
   "importArchiveDesc": "支援無密碼 ZIP 壓縮檔\n如需批量匯入，將它們壓縮為一個壓縮檔再匯入",
   "subtitleLibraryGuide": "字幕庫使用說明",

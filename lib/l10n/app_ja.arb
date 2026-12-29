@@ -816,7 +816,7 @@
   "importSubtitleFile": "字幕ファイルをインポート",
   "supportedSubtitleFormats": ".srt, .vtt, .lrc などの字幕形式に対応",
   "importFolder": "フォルダをインポート",
-  "importFolderDesc": "フォルダ構造を保持し、字幕ファイルのみインポート",
+  "importFolderDesc": "フォルダ構造を保持し、字幕・ZIP・ネストZIPを再帰的にインポート。同名ファイルは後からインポートした内容で上書き",
   "importArchive": "アーカイブをインポート",
   "importArchiveDesc": "パスワードなしZIPアーカイブに対応\n一括インポートする場合は1つのアーカイブにまとめてください",
   "subtitleLibraryGuide": "字幕ライブラリ使用ガイド",

@@ -2628,7 +2628,7 @@ class SZh extends S {
   String get importFolder => '导入文件夹';
 
   @override
-  String get importFolderDesc => '保留文件夹结构，仅导入字幕文件';
+  String get importFolderDesc => '保留目录结构，递归导入字幕、ZIP 及嵌套 ZIP；同名文件以后导入覆盖';
 
   @override
   String get importArchive => '导入压缩包';
@@ -6370,7 +6370,7 @@ class SZhHant extends SZh {
   String get importFolder => '匯入資料夾';
 
   @override
-  String get importFolderDesc => '保留資料夾結構，僅匯入字幕檔案';
+  String get importFolderDesc => '保留資料夾結構，遞迴匯入字幕、ZIP 及巢狀 ZIP；同名檔案以後匯入覆蓋';
 
   @override
   String get importArchive => '匯入壓縮檔';

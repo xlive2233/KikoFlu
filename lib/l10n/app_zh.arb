@@ -807,7 +807,7 @@
   "importSubtitleFile": "导入字幕文件",
   "supportedSubtitleFormats": "支持 .srt, .vtt, .lrc 等字幕格式",
   "importFolder": "导入文件夹",
-  "importFolderDesc": "保留文件夹结构，仅导入字幕文件",
+  "importFolderDesc": "保留目录结构，递归导入字幕、ZIP 及嵌套 ZIP；同名文件以后导入覆盖",
   "importArchive": "导入压缩包",
   "importArchiveDesc": "支持无密码 ZIP 压缩包\n如需批量导入，将它们压缩为一个压缩包再导入",
   "subtitleLibraryGuide": "字幕库使用说明",

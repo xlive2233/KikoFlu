@@ -1,6 +1,8 @@
 import 'package:archive/archive_io.dart';
 import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
+import 'subtitle_library_import_batch.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_library_storage.dart';
 import 'subtitle_storage_path_policy.dart';
@@ -19,7 +21,10 @@ class SubtitleLibraryImport {
   final _directories = <String, String>{};
   final _used = <String>{};
 
-  Future<String> directory(List<String> components) async {
+  Future<String> _directory(
+    List<String> components,
+    SubtitleLibraryImportBatch batch,
+  ) async {
     var start = components.indexWhere(
       SubtitleLibraryRules.matchesWorkFolderName,
     );
@@ -37,13 +42,11 @@ class SubtitleLibraryImport {
       final name = i == start && parent == SubtitleLibraryRules.parsedFolderName
           ? SubtitleLibraryRules.normalizeWorkFolderName(components[i])
           : components[i];
-      final existing = await storage.existingDirectory(parent, name);
+      final existing = await batch.existingDirectory(parent, name);
       if (existing != null && !_used.contains(existing)) {
         parent = existing;
       } else {
-        parent = await storage.availableName(parent, name, identity: identity);
-        await storage.validateAncestors(parent);
-        await storage.fs.directory(storage.absolute(parent)).create();
+        parent = await batch.createDirectory(parent, name, identity: identity);
       }
       _directories[identity] = parent;
       _used.add(parent);
@@ -51,18 +54,70 @@ class SubtitleLibraryImport {
     return parent;
   }
 
-  Future<void> folder(Directory source) async {
+  /// Imports all supported subtitles under [source], including loose files,
+  /// nested folders, ZIP archives and nested ZIP archives inside the folder.
+  Future<void> folder(
+    Directory source, {
+    SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
+  }) async {
+    final batch = await storage.beginImportBatch();
+    try {
+      await _folder(source, batch, legacy);
+      await batch.finish();
+    } catch (_) {
+      await batch.abort();
+      rethrow;
+    }
+  }
+
+  Future<void> _folder(
+    Directory source,
+    SubtitleLibraryImportBatch batch,
+    SubtitleZipLegacyEncoding legacy,
+  ) async {
     await for (final entry in source.list(
       recursive: true,
       followLinks: false,
     )) {
-      if (entry is! File || !_isSubtitle(entry.path)) continue;
+      if (entry is! File) continue;
+      final lower = entry.path.toLowerCase();
+      if (lower.endsWith('.zip')) {
+        InputStreamBase? input;
+        try {
+          final parts = storage.fs.path.split(
+            storage.fs.path.relative(entry.path, from: source.parent.path),
+          );
+          final prefix = parts.sublist(0, parts.length - 1);
+          input = storage.fs is LocalFileSystem
+              ? SubtitleZipInput(entry.path)
+              : InputStream(await entry.readAsBytes());
+          await _zip(
+            input,
+            p.basenameWithoutExtension(entry.path),
+            batch,
+            legacy: legacy,
+            depth: 0,
+            prefix: prefix,
+          );
+        } catch (e) {
+          _error(e);
+        } finally {
+          if (input is SubtitleZipInput) {
+            await input.close();
+          }
+        }
+        continue;
+      }
+      if (!_isSubtitle(entry.path)) continue;
       try {
         final parts = storage.fs.path.split(
           storage.fs.path.relative(entry.path, from: source.parent.path),
         );
-        final parent = await directory(parts.sublist(0, parts.length - 1));
-        await storage.copyFile(entry, parent);
+        final parent = await _directory(
+          parts.sublist(0, parts.length - 1),
+          batch,
+        );
+        await batch.copySubtitle(entry, parent);
         _progress();
       } catch (e) {
         _error(e);
@@ -73,6 +128,31 @@ class SubtitleLibraryImport {
   Future<void> zip(
     InputStreamBase input,
     String archiveName, {
+    SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
+    int depth = 0,
+    List<String> prefix = const [],
+  }) async {
+    final batch = await storage.beginImportBatch();
+    try {
+      await _zip(
+        input,
+        archiveName,
+        batch,
+        legacy: legacy,
+        depth: depth,
+        prefix: prefix,
+      );
+      await batch.finish();
+    } catch (_) {
+      await batch.abort();
+      rethrow;
+    }
+  }
+
+  Future<void> _zip(
+    InputStreamBase input,
+    String archiveName,
+    SubtitleLibraryImportBatch batch, {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
     int depth = 0,
     List<String> prefix = const [],
@@ -95,7 +175,7 @@ class SubtitleLibraryImport {
           continue;
         }
         final parts = SubtitleStoragePathPolicy.splitRelative(name);
-        // Second validation happens per component in directory()/copyFile().
+        // Second validation happens per component in directory()/batch write.
         if ((header.uncompressedSize ?? 0) > 64 * 1024 * 1024) {
           throw const FormatException('单个字幕/嵌套 ZIP 超过 64 MiB');
         }
@@ -115,16 +195,17 @@ class SubtitleLibraryImport {
           ...parts.take(parts.length - 1),
         ];
         if (name.toLowerCase().endsWith('.zip')) {
-          await zip(
+          await _zip(
             InputStream(bytes),
             p.posix.basenameWithoutExtension(name),
+            batch,
             legacy: legacy,
             depth: depth + 1,
             prefix: parents,
           );
         } else {
-          final parent = await directory(parents);
-          await storage.writeBytes(parent, parts.last, bytes);
+          final parent = await _directory(parents, batch);
+          await batch.writeSubtitle(parent, parts.last, bytes);
           _progress();
         }
       } catch (e) {

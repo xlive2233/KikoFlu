@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'subtitle_database.dart';
 import 'subtitle_legacy_cache.dart';
 import 'subtitle_library_access.dart';
+import 'subtitle_library_import_batch.dart';
 import 'subtitle_library_migrator.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_storage_path_policy.dart';
@@ -81,6 +82,17 @@ class SubtitleLibraryStorage {
         }
       }
     });
+  }
+
+  Future<SubtitleLibraryImportBatch> beginImportBatch() async {
+    final batch = SubtitleLibraryImportBatch(
+      rootPath: rootPath,
+      database: database,
+      fs: fs,
+      log: log,
+    );
+    await batch.begin();
+    return batch;
   }
 
   Future<void> initialize() => access(() async {});
