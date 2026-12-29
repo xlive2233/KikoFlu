@@ -1146,5 +1146,15 @@
   "pokkaLanguageAuto": "Автоматически (рекомендуется)",
   "pokkaLanguageZh": "Китайский",
   "pokkaLanguageJa": "Японский",
-  "pokkaLanguageDescription": "Автоматически определяет японский по кана, иначе использует китайский; ручной выбор переопределяет авторежим."
+  "pokkaLanguageDescription": "Автоматически определяет японский по кана, иначе использует китайский; ручной выбор переопределяет авторежим.",
+  "deleteAllSubtitles": "Удалить все",
+  "confirmDeleteAllSubtitles": "Удалить все субтитры ({count})?\n\nИндекс библиотеки субтитров и файлы субтитров будут очищены без возможности восстановления.",
+  "deletingAllSubtitles": "Удаление всех субтитров...",
+  "deletedAllSubtitles": "Все субтитры удалены (файлов: {count})",
+  "deleteAllFailed": "Не удалось удалить все субтитры",
+  "noSubtitleToDelete": "Библиотека субтитров пуста",
+  "exportAllSubtitles": "Экспортировать все субтитры",
+  "packingAllSubtitles": "Упаковка всех субтитров...",
+  "exportedAllSubtitles": "Экспортировано субтитров: {count}",
+  "noSubtitleToExport": "Нет субтитров для экспорта"
 }

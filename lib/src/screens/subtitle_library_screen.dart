@@ -1,9 +1,11 @@
 import 'dart:io';
 import 'dart:async';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/subtitle_library_service.dart';
 import '../services/subtitle_library_tree.dart';
@@ -53,6 +55,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   String? _errorMessage;
   LibraryStats? _stats;
   bool _isSelectionMode = false;
+  Future<void>? _loadFuture;
   final Set<String> _selectedPaths = {}; // 选中的文件/文件夹路径
   StreamSubscription<void>? _cacheUpdateSubscription;
 
@@ -185,7 +188,118 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     _loadFiles();
   }
 
+  Future<void> _deleteAllSubtitles() async {
+    final total = _stats?.totalFiles ?? 0;
+    if (total == 0) {
+      SnackBarUtil.showError(context, S.of(context).noSubtitleToDelete);
+      return;
+    }
+    final confirmed = await showCommonConfirmationDialog(
+      context: context,
+      title: S.of(context).deleteAllSubtitles,
+      content: Text(S.of(context).confirmDeleteAllSubtitles(total)),
+      confirmLabel: S.of(context).delete,
+      variant: ConfirmationDialogVariant.danger,
+    );
+    if (confirmed != true || !mounted) return;
+
+    _showSimpleLoadingDialog(S.of(context).deletingAllSubtitles);
+    int? deleted;
+    try {
+      deleted = await SubtitleLibraryService.deleteAllSubtitles();
+    } finally {
+      if (mounted) Navigator.of(context).pop();
+    }
+    if (!mounted) return;
+    if (deleted == null) {
+      SnackBarUtil.showError(context, S.of(context).deleteAllFailed);
+      return;
+    }
+    await _loadFiles();
+    if (mounted) {
+      SnackBarUtil.showSuccess(
+        context,
+        S.of(context).deletedAllSubtitles(deleted),
+      );
+    }
+  }
+
+  Future<void> _exportAllSubtitles() async {
+    if ((_stats?.totalFiles ?? 0) == 0) {
+      SnackBarUtil.showError(context, S.of(context).noSubtitleToExport);
+      return;
+    }
+    _showSimpleLoadingDialog(S.of(context).packingAllSubtitles);
+    SubtitleLibraryExportArchive? archive;
+    var dialogOpen = true;
+    try {
+      archive = await SubtitleLibraryService.exportAllSubtitles();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      dialogOpen = false;
+
+      if (Platform.isAndroid || Platform.isIOS) {
+        final box = context.findRenderObject() as RenderBox?;
+        await Share.shareXFiles(
+          [XFile(archive.file.path, mimeType: 'application/zip')],
+          subject: archive.fileName,
+          sharePositionOrigin: box != null
+              ? box.localToGlobal(Offset.zero) & box.size
+              : Rect.fromLTWH(0, 0, MediaQuery.sizeOf(context).width, 80),
+        );
+        if (mounted) {
+          SnackBarUtil.showSuccess(
+            context,
+            S.of(context).exportedAllSubtitles(archive.exportedCount),
+          );
+        }
+      } else {
+        final saved = await FilePicker.platform.saveFile(
+          dialogTitle: S.of(context).exportAllSubtitles,
+          fileName: archive.fileName,
+          type: FileType.custom,
+          allowedExtensions: ['zip'],
+        );
+        if (saved == null) return;
+        await archive.file.copy(saved);
+        if (mounted) {
+          SnackBarUtil.showSuccess(context, S.of(context).exportSuccess(saved));
+        }
+      }
+    } catch (e) {
+      if (dialogOpen && mounted) Navigator.of(context).pop();
+      if (mounted) {
+        SnackBarUtil.showError(
+          context,
+          e is StateError
+              ? S.of(context).exportFailed(e.message.toString())
+              : S.of(context).exportFailed(e.toString()),
+        );
+      }
+    } finally {
+      await archive?.dispose();
+    }
+  }
+
   Future<void> _loadFiles({bool forceRefresh = false}) async {
+    if (!mounted) return;
+    final current = _loadFuture;
+    if (current != null) {
+      await current;
+      if (!mounted) return;
+      if (!forceRefresh) return;
+      return _loadFiles(forceRefresh: true);
+    }
+    final future = _performLoad(forceRefresh: forceRefresh);
+    _loadFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_loadFuture, future)) _loadFuture = null;
+    }
+  }
+
+  Future<void> _performLoad({required bool forceRefresh}) async {
     if (!mounted) return;
 
     setState(() {
@@ -1101,9 +1215,14 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
             onPressed: canNavigateUp ? _navigateUp : null,
           ),
           FloatingToolbarIconButton(
-            icon: Icons.checklist,
-            tooltip: S.of(context).select,
-            onPressed: _toggleSelectionMode,
+            icon: Icons.archive_outlined,
+            tooltip: S.of(context).exportAllSubtitles,
+            onPressed: _exportAllSubtitles,
+          ),
+          FloatingToolbarIconButton(
+            icon: Icons.delete_sweep_outlined,
+            tooltip: S.of(context).deleteAllSubtitles,
+            onPressed: _deleteAllSubtitles,
           ),
           FloatingToolbarIconButton(
             icon: Icons.search,

@@ -1459,5 +1459,15 @@
   "pokkaLanguageAuto": "自动（推荐）",
   "pokkaLanguageZh": "中文",
   "pokkaLanguageJa": "日语",
-  "pokkaLanguageDescription": "自动按字幕文本判断：含假名/日文则使用日语，否则使用中文；手动选择可强制覆盖。"
+  "pokkaLanguageDescription": "自动按字幕文本判断：含假名/日文则使用日语，否则使用中文；手动选择可强制覆盖。",
+  "deleteAllSubtitles": "全部删除",
+  "confirmDeleteAllSubtitles": "确定删除全部 {count} 条字幕吗？\n\n将清空字幕库索引和对应字幕文件，且无法恢复。",
+  "deletingAllSubtitles": "正在删除全部字幕...",
+  "deletedAllSubtitles": "已删除全部字幕（{count} 个文件）",
+  "deleteAllFailed": "删除全部字幕失败",
+  "noSubtitleToDelete": "字幕库为空",
+  "exportAllSubtitles": "导出全部字幕",
+  "packingAllSubtitles": "正在打包全部字幕...",
+  "exportedAllSubtitles": "已导出 {count} 条字幕",
+  "noSubtitleToExport": "没有可导出的字幕"
 }

@@ -3744,6 +3744,42 @@ class SZh extends S {
   @override
   String get pokkaLanguageDescription =>
       '自动按字幕文本判断：含假名/日文则使用日语，否则使用中文；手动选择可强制覆盖。';
+
+  @override
+  String get deleteAllSubtitles => '全部删除';
+
+  @override
+  String confirmDeleteAllSubtitles(Object count) {
+    return '确定删除全部 $count 条字幕吗？\n\n将清空字幕库索引和对应字幕文件，且无法恢复。';
+  }
+
+  @override
+  String get deletingAllSubtitles => '正在删除全部字幕...';
+
+  @override
+  String deletedAllSubtitles(Object count) {
+    return '已删除全部字幕（$count 个文件）';
+  }
+
+  @override
+  String get deleteAllFailed => '删除全部字幕失败';
+
+  @override
+  String get noSubtitleToDelete => '字幕库为空';
+
+  @override
+  String get exportAllSubtitles => '导出全部字幕';
+
+  @override
+  String get packingAllSubtitles => '正在打包全部字幕...';
+
+  @override
+  String exportedAllSubtitles(Object count) {
+    return '已导出 $count 条字幕';
+  }
+
+  @override
+  String get noSubtitleToExport => '没有可导出的字幕';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -7486,4 +7522,40 @@ class SZhHant extends SZh {
   @override
   String get pokkaLanguageDescription =>
       '自動按字幕文字判斷：含假名/日文則使用日語，否則使用中文；手動選擇可強制覆蓋。';
+
+  @override
+  String get deleteAllSubtitles => '全部刪除';
+
+  @override
+  String confirmDeleteAllSubtitles(Object count) {
+    return '確定刪除全部 $count 條字幕嗎？\n\n將清空字幕庫索引和對應字幕檔案，且無法復原。';
+  }
+
+  @override
+  String get deletingAllSubtitles => '正在刪除全部字幕...';
+
+  @override
+  String deletedAllSubtitles(Object count) {
+    return '已刪除全部字幕（$count 個檔案）';
+  }
+
+  @override
+  String get deleteAllFailed => '刪除全部字幕失敗';
+
+  @override
+  String get noSubtitleToDelete => '字幕庫為空';
+
+  @override
+  String get exportAllSubtitles => '匯出全部字幕';
+
+  @override
+  String get packingAllSubtitles => '正在打包全部字幕...';
+
+  @override
+  String exportedAllSubtitles(Object count) {
+    return '已匯出 $count 條字幕';
+  }
+
+  @override
+  String get noSubtitleToExport => '沒有可匯出的字幕';
 }

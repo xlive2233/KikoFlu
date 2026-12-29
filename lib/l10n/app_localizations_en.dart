@@ -3876,4 +3876,40 @@ class SEn extends S {
   @override
   String get pokkaLanguageDescription =>
       'Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language.';
+
+  @override
+  String get deleteAllSubtitles => 'Delete all';
+
+  @override
+  String confirmDeleteAllSubtitles(Object count) {
+    return 'Delete all $count subtitles?\n\nThis clears the subtitle library index and subtitle files and cannot be undone.';
+  }
+
+  @override
+  String get deletingAllSubtitles => 'Deleting all subtitles...';
+
+  @override
+  String deletedAllSubtitles(Object count) {
+    return 'Deleted all subtitles ($count files)';
+  }
+
+  @override
+  String get deleteAllFailed => 'Failed to delete all subtitles';
+
+  @override
+  String get noSubtitleToDelete => 'The subtitle library is empty';
+
+  @override
+  String get exportAllSubtitles => 'Export all subtitles';
+
+  @override
+  String get packingAllSubtitles => 'Packing all subtitles...';
+
+  @override
+  String exportedAllSubtitles(Object count) {
+    return 'Exported $count subtitles';
+  }
+
+  @override
+  String get noSubtitleToExport => 'No subtitles to export';
 }

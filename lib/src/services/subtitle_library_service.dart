@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'android_subtitle_directory_picker.dart';
 import 'download_path_service.dart';
 import 'log_service.dart';
 import 'subtitle_database.dart';
 import 'subtitle_library_access.dart';
+import 'subtitle_library_export.dart';
 import 'subtitle_library_import.dart';
 import 'subtitle_library_rules.dart';
 import 'subtitle_library_storage.dart';
@@ -14,6 +16,7 @@ import 'subtitle_matching.dart';
 import 'subtitle_zip_names.dart';
 import 'subtitle_storage_path_policy.dart';
 
+export 'subtitle_library_export.dart' show SubtitleLibraryExportArchive;
 export 'subtitle_library_storage.dart' show SubtitleWriteCancelled;
 export 'subtitle_zip_names.dart' show SubtitleZipLegacyEncoding;
 
@@ -31,16 +34,24 @@ class SubtitleLibraryService {
   static Stream<void> get onCacheUpdated => _cacheUpdateController.stream;
 
   static Future<T> withStorage<T>(
-    Future<T> Function(SubtitleLibraryStorage storage) action,
-  ) => SubtitleLibraryAccess.run(() async {
+    Future<T> Function(SubtitleLibraryStorage storage) action, {
+    bool maintain = false,
+  }) => SubtitleLibraryAccess.run(() async {
     final root = await getSubtitleLibraryDirectory();
     final storage = SubtitleLibraryStorage(
       rootPath: root.path,
       database: SubtitleDatabase.instance,
       log: _log.captureOutput,
     );
-    return storage.access(() => action(storage));
+    return storage.access(() => action(storage), maintain: maintain);
   });
+
+  static SubtitleLibraryStorage _storageFor(String rootPath) =>
+      SubtitleLibraryStorage(
+        rootPath: rootPath,
+        database: SubtitleDatabase.instance,
+        log: _log.captureOutput,
+      );
 
   static Future<Directory> getSubtitleLibraryDirectory() async {
     final download = await DownloadPathService.getDownloadDirectory();
@@ -50,9 +61,26 @@ class SubtitleLibraryService {
     return Directory(p.join(download.path, 'subtitle_library')).create();
   }
 
-  static Future<void> ensureInitialized() => withStorage((_) async {});
+  static Future<void> ensureInitialized() =>
+      withStorage((_) async {}, maintain: true);
   static Future<bool> exists() async =>
       (await getSubtitleLibraryDirectory()).exists();
+
+  static Future<void>? _backgroundInit;
+
+  static void _scheduleBackgroundInitialization() {
+    if (_backgroundInit != null) return;
+    _backgroundInit = Future<void>(() async {
+      try {
+        await ensureInitialized();
+        _cacheUpdateController.add(null);
+      } catch (e) {
+        _log.captureOutput('[SubtitleLibrary] 后台初始化未完成: $e');
+      } finally {
+        _backgroundInit = null;
+      }
+    });
+  }
 
   static (bool, double) checkMatch(String subtitle, String audio) =>
       SubtitleMatcher.check(subtitle, audio).toRecord();
@@ -68,30 +96,93 @@ class SubtitleLibraryService {
     _cacheUpdateController.add(null);
   });
   static Future<void> refreshDirectoryCache(String _) => clearCache();
+
+  /// 快速读取字幕库索引，不等待迁移、全量扫描或逐条查盘，也不占用导入写锁。
+  static Future<Set<int>> getSubtitleWorkIds() async {
+    final root = await getSubtitleLibraryDirectory();
+    return _storageFor(root.path).database.getDistinctWorkIds();
+  }
+
   static Future<
     ({String root, List<Map<String, dynamic>> files, bool conflicts})
   >
-  getSubtitleFiles({bool forceRefresh = false}) => withStorage((s) async {
-    if (forceRefresh) await s.rescan();
-    final rows = await s.database.getAllFiles();
-    final visible = <Map<String, dynamic>>[];
-    for (final row in rows) {
-      final raw = row['relative_path'] as String;
-      final path = await s.existingFile(raw);
-      if (path == null) continue;
-      if (path != s.absolute(raw)) {
-        final actual = p.split(p.relative(path, from: s.rootPath)).join('/');
-        // Do not display a stale reference a second time under another name.
-        if (await s.database.containsPath(actual)) continue;
-      }
-      visible.add(row);
+  getSubtitleFiles({bool forceRefresh = false}) async {
+    if (forceRefresh) {
+      return withStorage((s) async {
+        await s.rescan();
+        final rows = await s.database.getAllFiles();
+        final visible = <Map<String, dynamic>>[];
+        for (final row in rows) {
+          final raw = row['relative_path'] as String;
+          final path = await s.existingFile(raw);
+          if (path == null) continue;
+          if (path != s.absolute(raw)) {
+            final actual = p
+                .split(p.relative(path, from: s.rootPath))
+                .join('/');
+            // Do not display a stale reference a second time under another name.
+            if (await s.database.containsPath(actual)) continue;
+          }
+          visible.add(row);
+        }
+        return (
+          root: s.rootPath,
+          files: _buildTreeFromRecords(visible, s.rootPath),
+          conflicts: s.database.deferredRepairRoot != null,
+        );
+      }, maintain: false);
     }
+
+    // 打开字幕库只看已有索引：立即返回界面，不触发解压、迁移或逐文件
+    // 查盘。首次启动的初始化单独放到后台，完成后通过缓存通知刷新。
+    final root = await getSubtitleLibraryDirectory();
+    final storage = _storageFor(root.path);
+    final rows = await storage.database.getAllFiles();
+    final version = await storage.database.getMeta('migration_version');
+    if (version == null) _scheduleBackgroundInitialization();
     return (
-      root: s.rootPath,
-      files: _buildTreeFromRecords(visible, s.rootPath),
-      conflicts: s.database.deferredRepairRoot != null,
+      root: root.path,
+      files: _buildTreeFromRecords(rows, root.path),
+      conflicts: storage.database.deferredRepairRoot != null,
     );
-  });
+  }
+
+  static Future<int?> deleteAllSubtitles() async {
+    try {
+      final count = await withStorage((s) => s.deleteAll());
+      _cacheUpdateController.add(null);
+      return count;
+    } catch (e) {
+      _log.captureOutput('[SubtitleLibrary] 删除全部字幕失败: $e');
+      return null;
+    }
+  }
+
+  static Future<SubtitleLibraryExportArchive> exportAllSubtitles() async {
+    final root = await getSubtitleLibraryDirectory();
+    final rows = await _storageFor(root.path).database.getAllFiles();
+    final paths = <String>[];
+    for (final row in rows) {
+      final relative = row['relative_path'] as String;
+      if (SubtitleLibraryRules.extensions.contains(
+        p.posix.extension(relative).toLowerCase(),
+      )) {
+        paths.add(relative);
+      }
+    }
+    if (paths.isEmpty) throw StateError('没有可导出的字幕');
+    final temporary = await getTemporaryDirectory();
+    final stamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(RegExp(r'[^0-9]'), '')
+        .substring(0, 14);
+    return buildSubtitleLibraryZip(
+      rootPath: root.path,
+      relativePaths: paths,
+      temporaryRoot: temporary,
+      fileName: 'KikoFlu_subtitles_$stamp.zip',
+    );
+  }
 
   static Future<String> saveSubtitleBytes(
     String name,
@@ -333,8 +424,7 @@ class SubtitleLibraryService {
       recursive: true,
       followLinks: false,
     )) {
-      if (entity is! File ||
-          p.extension(entity.path).toLowerCase() != '.zip') {
+      if (entity is! File || p.extension(entity.path).toLowerCase() != '.zip') {
         continue;
       }
       SubtitleZipInput? probe;

@@ -6899,6 +6899,66 @@ abstract class S {
   /// In en, this message translates to:
   /// **'Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language.'**
   String get pokkaLanguageDescription;
+
+  /// No description provided for @deleteAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete all'**
+  String get deleteAllSubtitles;
+
+  /// No description provided for @confirmDeleteAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete all {count} subtitles?\n\nThis clears the subtitle library index and subtitle files and cannot be undone.'**
+  String confirmDeleteAllSubtitles(Object count);
+
+  /// No description provided for @deletingAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Deleting all subtitles...'**
+  String get deletingAllSubtitles;
+
+  /// No description provided for @deletedAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Deleted all subtitles ({count} files)'**
+  String deletedAllSubtitles(Object count);
+
+  /// No description provided for @deleteAllFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to delete all subtitles'**
+  String get deleteAllFailed;
+
+  /// No description provided for @noSubtitleToDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'The subtitle library is empty'**
+  String get noSubtitleToDelete;
+
+  /// No description provided for @exportAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Export all subtitles'**
+  String get exportAllSubtitles;
+
+  /// No description provided for @packingAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Packing all subtitles...'**
+  String get packingAllSubtitles;
+
+  /// No description provided for @exportedAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Exported {count} subtitles'**
+  String exportedAllSubtitles(Object count);
+
+  /// No description provided for @noSubtitleToExport.
+  ///
+  /// In en, this message translates to:
+  /// **'No subtitles to export'**
+  String get noSubtitleToExport;
 }
 
 class _SDelegate extends LocalizationsDelegate<S> {

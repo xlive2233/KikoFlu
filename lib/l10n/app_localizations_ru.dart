@@ -3899,4 +3899,40 @@ class SRu extends S {
   @override
   String get pokkaLanguageDescription =>
       'Автоматически определяет японский по кана, иначе использует китайский; ручной выбор переопределяет авторежим.';
+
+  @override
+  String get deleteAllSubtitles => 'Удалить все';
+
+  @override
+  String confirmDeleteAllSubtitles(Object count) {
+    return 'Удалить все субтитры ($count)?\n\nИндекс библиотеки субтитров и файлы субтитров будут очищены без возможности восстановления.';
+  }
+
+  @override
+  String get deletingAllSubtitles => 'Удаление всех субтитров...';
+
+  @override
+  String deletedAllSubtitles(Object count) {
+    return 'Все субтитры удалены (файлов: $count)';
+  }
+
+  @override
+  String get deleteAllFailed => 'Не удалось удалить все субтитры';
+
+  @override
+  String get noSubtitleToDelete => 'Библиотека субтитров пуста';
+
+  @override
+  String get exportAllSubtitles => 'Экспортировать все субтитры';
+
+  @override
+  String get packingAllSubtitles => 'Упаковка всех субтитров...';
+
+  @override
+  String exportedAllSubtitles(Object count) {
+    return 'Экспортировано субтитров: $count';
+  }
+
+  @override
+  String get noSubtitleToExport => 'Нет субтитров для экспорта';
 }

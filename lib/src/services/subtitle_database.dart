@@ -238,6 +238,11 @@ class SubtitleDatabase {
     );
   }
 
+  Future<int> deleteAllFiles() async {
+    final db = await database;
+    return db.delete('subtitle_files');
+  }
+
   Future<int> deleteByRelativePathPrefix(String relative) async {
     final db = await database;
     return db.delete(

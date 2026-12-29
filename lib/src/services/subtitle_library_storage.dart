@@ -37,7 +37,7 @@ class SubtitleLibraryStorage {
     log: log,
   );
 
-  Future<T> access<T>(Future<T> Function() action) {
+  Future<T> access<T>(Future<T> Function() action, {bool maintain = true}) {
     if (Zone.current[_accessZone] == rootPath) return action();
     return SubtitleLibraryAccess.run(() async {
       if (await fs.type(rootPath, followLinks: false) ==
@@ -65,12 +65,15 @@ class SubtitleLibraryStorage {
         final first = await database.getMeta('migration_version') == null;
         if (first) await _importLegacyCache();
         final dirty = await database.getMeta('path_dirty') == '1';
+        // 只有显式初始化/刷新才做全量路径修复与补索引。普通打开、导入、
+        // 删除和保存沿用已有索引，避免异常中断后的脏标记卡住整个字幕库。
+        final repair = first || (maintain && dirty);
         await migrator.migrate(
-          force: dirty || first,
-          reconcile: () => _reconcile(indexNew: dirty || first),
+          force: repair,
+          reconcile: () => _reconcile(indexNew: repair),
         );
         if (first) await database.setMeta('migration_version', '1');
-        if (dirty) await database.setMeta('path_dirty', '0');
+        if (dirty && repair) await database.setMeta('path_dirty', '0');
         return await runZoned(action, zoneValues: {_accessZone: rootPath});
       } finally {
         if (lock != null) {
@@ -96,12 +99,13 @@ class SubtitleLibraryStorage {
   }
 
   Future<void> initialize() => access(() async {});
-  Future<void> rescan() => access(
-    () => migrator.migrate(
+  Future<void> rescan() => access(() async {
+    await migrator.migrate(
       force: true,
       reconcile: () => _reconcile(indexNew: true),
-    ),
-  );
+    );
+    await database.setMeta('path_dirty', '0');
+  }, maintain: false);
 
   // Never clear a v2 index on refresh. Missing files may be temporarily
   // unavailable. Keep their rows and all metadata until an explicit delete.
@@ -150,6 +154,9 @@ class SubtitleLibraryStorage {
       if (updated == 0) conflicts++;
     }
     if (!indexNew) return conflicts;
+    // 预加载全部已索引路径，扫描时不再为每个文件单独查询数据库。
+    final indexed = await database.getAllRelativePaths();
+    final newPaths = <String>[];
     Future<void> visit(Directory dir, String prefix) async {
       await for (final entry in dir.list(followLinks: false)) {
         final name = fs.path.basename(entry.path);
@@ -162,13 +169,35 @@ class SubtitleLibraryStorage {
               fs.path.extension(name).toLowerCase(),
             ) &&
             !aliases.containsKey(path) &&
-            !await database.containsPath(path)) {
-          await indexFile(path);
+            !indexed.contains(path)) {
+          indexed.add(path);
+          newPaths.add(path);
         }
       }
     }
 
     await visit(fs.directory(rootPath), '');
+    for (var offset = 0; offset < newPaths.length; offset += 256) {
+      final end = offset + 256 < newPaths.length
+          ? offset + 256
+          : newPaths.length;
+      final records = <SubtitleFileRecord>[];
+      for (final relative in newPaths.sublist(offset, end)) {
+        final stat = await fs.file(absolute(relative)).stat();
+        final parts = relative.split('/');
+        records.add(
+          SubtitleFileRecord(
+            fileName: parts.last,
+            relativePath: relative,
+            category: parts.length > 1 ? parts.first : '',
+            workId: SubtitleDatabase.workId(relative),
+            fileSize: stat.size,
+            modifiedAt: stat.modified.toIso8601String(),
+          ),
+        );
+      }
+      await database.insertFiles(records);
+    }
     return conflicts;
   }
 
@@ -602,6 +631,46 @@ class SubtitleLibraryStorage {
           throw const SubtitleStoragePathException('文件不存在');
         }
       });
+
+  Future<int> deleteAll() => access(() async {
+    final db = await database.database;
+    final directories = <Directory>[];
+    var deleted = 0;
+    await for (final entry
+        in fs.directory(rootPath).list(recursive: true, followLinks: false)) {
+      final name = fs.path.basename(entry.path);
+      if (name.startsWith('.kikoflu-')) continue;
+      if (entry is Directory) {
+        directories.add(entry);
+        continue;
+      }
+      if (entry is! File) continue;
+      if (!SubtitleLibraryRules.extensions.contains(
+        fs.path.extension(name).toLowerCase(),
+      )) {
+        continue;
+      }
+      try {
+        await entry.delete();
+        deleted++;
+      } catch (_) {
+        // 继续清理其他字幕，避免单个不可删文件留下旧索引。
+      }
+    }
+    await db.transaction((txn) => txn.delete('subtitle_files'));
+    await database.setMeta('path_dirty', '0');
+    directories.sort((a, b) => b.path.length.compareTo(a.path.length));
+    for (final directory in directories) {
+      try {
+        if (await directory.list(followLinks: false).isEmpty) {
+          await directory.delete();
+        }
+      } catch (_) {
+        // 非空或正被使用的目录保持原样。
+      }
+    }
+    return deleted;
+  }, maintain: false);
 
   Future<void> rename(String path, String name) => access(() async {
     final source = await _exact(path);

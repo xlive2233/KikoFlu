@@ -3768,4 +3768,40 @@ class SJa extends S {
   @override
   String get pokkaLanguageDescription =>
       '自動は仮名/日本語を判定し、それ以外は中国語を使用します。手動選択で強制できます。';
+
+  @override
+  String get deleteAllSubtitles => 'すべて削除';
+
+  @override
+  String confirmDeleteAllSubtitles(Object count) {
+    return 'すべての $count 件の字幕を削除しますか？\n\n字幕ライブラリの索引と字幕ファイルを消去し、元に戻せません。';
+  }
+
+  @override
+  String get deletingAllSubtitles => 'すべての字幕を削除しています...';
+
+  @override
+  String deletedAllSubtitles(Object count) {
+    return 'すべての字幕を削除しました（$count ファイル）';
+  }
+
+  @override
+  String get deleteAllFailed => 'すべての字幕の削除に失敗しました';
+
+  @override
+  String get noSubtitleToDelete => '字幕ライブラリは空です';
+
+  @override
+  String get exportAllSubtitles => 'すべての字幕をエクスポート';
+
+  @override
+  String get packingAllSubtitles => 'すべての字幕をパックしています...';
+
+  @override
+  String exportedAllSubtitles(Object count) {
+    return '$count 件の字幕をエクスポートしました';
+  }
+
+  @override
+  String get noSubtitleToExport => 'エクスポートできる字幕がありません';
 }

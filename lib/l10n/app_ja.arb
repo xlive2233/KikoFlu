@@ -1146,5 +1146,15 @@
   "pokkaLanguageAuto": "自動（推奨）",
   "pokkaLanguageZh": "中国語",
   "pokkaLanguageJa": "日本語",
-  "pokkaLanguageDescription": "自動は仮名/日本語を判定し、それ以外は中国語を使用します。手動選択で強制できます。"
+  "pokkaLanguageDescription": "自動は仮名/日本語を判定し、それ以外は中国語を使用します。手動選択で強制できます。",
+  "deleteAllSubtitles": "すべて削除",
+  "confirmDeleteAllSubtitles": "すべての {count} 件の字幕を削除しますか？\n\n字幕ライブラリの索引と字幕ファイルを消去し、元に戻せません。",
+  "deletingAllSubtitles": "すべての字幕を削除しています...",
+  "deletedAllSubtitles": "すべての字幕を削除しました（{count} ファイル）",
+  "deleteAllFailed": "すべての字幕の削除に失敗しました",
+  "noSubtitleToDelete": "字幕ライブラリは空です",
+  "exportAllSubtitles": "すべての字幕をエクスポート",
+  "packingAllSubtitles": "すべての字幕をパックしています...",
+  "exportedAllSubtitles": "{count} 件の字幕をエクスポートしました",
+  "noSubtitleToExport": "エクスポートできる字幕がありません"
 }

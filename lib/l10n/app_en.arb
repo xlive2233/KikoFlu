@@ -2304,5 +2304,15 @@
   "pokkaLanguageAuto": "Automatic (recommended)",
   "pokkaLanguageZh": "Chinese",
   "pokkaLanguageJa": "Japanese",
-  "pokkaLanguageDescription": "Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language."
+  "pokkaLanguageDescription": "Automatic detects kana/Japanese text and otherwise uses Chinese; a manual choice forces the selected language.",
+  "deleteAllSubtitles": "Delete all",
+  "confirmDeleteAllSubtitles": "Delete all {count} subtitles?\n\nThis clears the subtitle library index and subtitle files and cannot be undone.",
+  "deletingAllSubtitles": "Deleting all subtitles...",
+  "deletedAllSubtitles": "Deleted all subtitles ({count} files)",
+  "deleteAllFailed": "Failed to delete all subtitles",
+  "noSubtitleToDelete": "The subtitle library is empty",
+  "exportAllSubtitles": "Export all subtitles",
+  "packingAllSubtitles": "Packing all subtitles...",
+  "exportedAllSubtitles": "Exported {count} subtitles",
+  "noSubtitleToExport": "No subtitles to export"
 }
