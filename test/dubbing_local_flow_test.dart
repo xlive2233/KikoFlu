@@ -413,7 +413,6 @@ void main() {
       track: _track(id: 't1', hash: 'h1'),
       lyricState: lyricState,
       position: const Duration(milliseconds: 105000),
-      transcriptionOnly: false,
       isPlaying: false,
       settings: _localSettings(enabled: true),
     );
@@ -426,6 +425,35 @@ void main() {
     expect(engine.speakCalls, 0);
     expect(controller.state.status, DubbingStatus.paused);
     expect(controller.state.progressMessage, contains('本地音色已就绪'));
+  });
+
+  testWidgets('Gemini 听写翻译后的中文字幕即使带 transcriptionOnly 标记仍走本地配音', (tester) async {
+    final engine = _FakeLocalEngine();
+    final controller = DubbingController(
+      player: _FakePlayer(),
+      localEngine: engine,
+    );
+    final lyricState = LyricState(
+      lyrics: [_line('中文第一句', 0, 4000)],
+      transcriptionOnly: true,
+    );
+
+    initializeDubbingController(
+      controller: controller,
+      track: _track(id: 't1', hash: 'h1'),
+      lyricState: lyricState,
+      position: const Duration(milliseconds: 1000),
+      isPlaying: true,
+      settings: _localSettings(enabled: true),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(engine.ensureCalls, 1);
+    expect(engine.provisionCalls, 1);
+    expect(engine.provisionedLyrics.single.single.text, '中文第一句');
+    expect(engine.speakCalls, 1);
+    expect(engine.spokenTexts.single, '中文第一句');
   });
 
   testWidgets('同一曲目重复发射不清空字幕、不打断就绪的本地配音', (tester) async {
@@ -572,7 +600,6 @@ void main() {
       track: _track(id: 't1', hash: 'h1'),
       lyricState: emptyLyricState,
       position: const Duration(milliseconds: 1000),
-      transcriptionOnly: false,
       isPlaying: true,
       settings: _localSettings(enabled: true),
     );

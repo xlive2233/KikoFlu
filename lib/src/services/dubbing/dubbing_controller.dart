@@ -429,19 +429,7 @@ class DubbingController extends StateNotifier<DubbingState> {
     List<LyricLine>? translatedLyrics,
     bool preferTranslated, {
     bool loadCompleted = false,
-    bool transcriptionOnly = false,
   }) {
-    // 仅原文转录字幕：不参与音色准备与合成，清空待配音字幕并保持原声。
-    if (transcriptionOnly) {
-      _displayLyrics = const [];
-      _translatedLyrics = null;
-      _preferTranslated = preferTranslated;
-      _lyricsLoadCompleted = loadCompleted;
-      _segments = const [];
-      _skipLocalNoLyrics('转录字幕仅显示原文，不参与配音朗读');
-      return;
-    }
-
     final unchanged =
         _sameLyricLines(_displayLyrics, displayLyrics) &&
         _sameLyricLines(_translatedLyrics, translatedLyrics) &&
