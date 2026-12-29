@@ -116,7 +116,7 @@ void main() {
     expect(file['headers'], _sourceHeaders());
     expect(body['settings']['source_lang'], 'ja');
     expect(body['settings']['target_lang'], 'zh-cn');
-    expect(body['settings']['output']['preset'], 'bilingual_lrc');
+    expect(body['settings']['output']['preset'], 'target_lrc');
     expect(body['flags']['enable_correct'], false);
     expect(body['flags']['enable_translate'], true);
     expect(body['cache']['work_id'], '42');

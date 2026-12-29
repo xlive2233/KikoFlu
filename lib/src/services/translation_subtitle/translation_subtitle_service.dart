@@ -191,7 +191,8 @@ class TranslationSubtitleService implements TranslationSubtitleServiceBase {
       "settings": <String, dynamic>{
         "source_lang": settings.sourceLang,
         "target_lang": settings.targetLang,
-        "output": <String, dynamic>{"preset": "bilingual_lrc"},
+        // 只取翻译后的目标语言，避免双语字幕把日语也交给 TTS 念出来。
+        "output": <String, dynamic>{"preset": "target_lrc"},
       },
     };
 
