@@ -103,6 +103,73 @@ class SubtitleLibraryService {
     return path;
   });
 
+  /// 生成字幕写入字幕库：有 RJ/workId 时固定落在 已解析/RJ<workId> 下，
+  /// 并尽量保留音频在原作品目录中的相对目录结构，便于按 workId 直接复用。
+  static Future<String> saveGeneratedSubtitle({
+    required int workId,
+    required String name,
+    required List<int> bytes,
+    String? sourcePath,
+    String? workDirPath,
+    bool Function()? stillCurrent,
+  }) => withStorage((s) async {
+    final parent = generatedSubtitleParent(
+      workId: workId,
+      sourcePath: sourcePath,
+      workDirPath: workDirPath,
+    );
+    final path = await s.writeBytes(
+      parent,
+      name,
+      bytes,
+      stillCurrent: stillCurrent,
+    );
+    _cacheUpdateController.add(null);
+    return path;
+  });
+
+  static String generatedSubtitleParent({
+    required int workId,
+    String? sourcePath,
+    String? workDirPath,
+  }) {
+    if (workId <= 0) return savedFolderName;
+    final workFolder = 'RJ$workId';
+    final relativeDir = _relativeSourceDirectory(
+      sourcePath: sourcePath,
+      workDirPath: workDirPath,
+    );
+    return relativeDir.isEmpty
+        ? '$parsedFolderName/$workFolder'
+        : '$parsedFolderName/$workFolder/$relativeDir';
+  }
+
+  static String _relativeSourceDirectory({
+    String? sourcePath,
+    String? workDirPath,
+  }) {
+    final source = sourcePath?.trim();
+    if (source == null || source.isEmpty) return '';
+    String rel;
+    final workDir = workDirPath?.trim();
+    if (workDir != null && workDir.isNotEmpty && p.isAbsolute(source)) {
+      final normalizedWorkDir = p.normalize(workDir);
+      final normalizedSource = p.normalize(source);
+      if (!p.isWithin(normalizedWorkDir, normalizedSource)) return '';
+      rel = p.relative(p.dirname(normalizedSource), from: normalizedWorkDir);
+    } else if (!p.isAbsolute(source)) {
+      rel = p.dirname(source);
+    } else {
+      return '';
+    }
+    if (rel == '.' || rel.isEmpty) return '';
+    final parts = rel
+        .split(RegExp(r'[\\/]+'))
+        .where((part) => part.isNotEmpty && part != '.' && part != '..')
+        .toList();
+    return parts.join('/');
+  }
+
   /// A picker can point back into the library (including a symlink alias).
   /// Route that export through the same migration/write boundary.
   static Future<String> exportSubtitleBytes(

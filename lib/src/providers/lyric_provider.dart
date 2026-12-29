@@ -683,8 +683,9 @@ class LyricController extends StateNotifier<LyricState> {
         hash: hash,
         content: subtitle.content,
       );
-    } catch (_) {
-      // 缓存写入失败不阻断当前播放页展示。
+    } catch (error) {
+      _log.captureOutput(
+          '[Lyric] 生成字幕文本缓存写入失败: workId=$workId, error=$error');
     }
 
     String? savedPath;
@@ -693,14 +694,44 @@ class LyricController extends StateNotifier<LyricState> {
           ? "srt"
           : "lrc";
       final name = SubtitleLibraryService.removeAudioExtension(track.title);
-      savedPath = await SubtitleLibraryService.saveSubtitleBytes(
-        "$name.$extension",
-        utf8.encode(subtitle.content),
-        stillCurrent: () =>
-            _isSameTrack(ref.read(currentTrackProvider).value, track),
-      );
-    } catch (_) {
-      // 字幕库保存失败时仍保留本次内存展示与文本缓存。
+      var workDirPath = track.subtitleWorkDirPath;
+      final sourcePath = track.sourcePath?.trim();
+      if (workId > 0 &&
+          (workDirPath == null || workDirPath.isEmpty) &&
+          sourcePath != null &&
+          sourcePath.isNotEmpty &&
+          path.isAbsolute(sourcePath)) {
+        try {
+          workDirPath = (await DownloadService.instance.getWorkDirectory(workId)).path;
+        } catch (error) {
+          _log.captureOutput(
+              '[Lyric] 读取作品下载目录失败: workId=$workId, error=$error');
+        }
+      }
+      if (workId > 0) {
+        savedPath = await SubtitleLibraryService.saveGeneratedSubtitle(
+          workId: workId,
+          name: "$name.$extension",
+          bytes: utf8.encode(subtitle.content),
+          sourcePath: sourcePath,
+          workDirPath: workDirPath,
+          stillCurrent: () =>
+              _isSameTrack(ref.read(currentTrackProvider).value, track),
+        );
+        _log.captureOutput(
+            '[Lyric] 生成字幕已保存到字幕库: workId=$workId, path=$savedPath');
+      } else {
+        savedPath = await SubtitleLibraryService.saveSubtitleBytes(
+          "$name.$extension",
+          utf8.encode(subtitle.content),
+          stillCurrent: () =>
+              _isSameTrack(ref.read(currentTrackProvider).value, track),
+        );
+      }
+    } catch (error) {
+      _log.captureOutput(
+          '[Lyric] 字幕库保存失败: workId=$workId, track="${track.title}", error=$error');
+      // 保存失败保留明确日志，同时不阻断本次内存展示与文本缓存。
     }
 
     state = LyricState(
