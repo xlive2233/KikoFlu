@@ -4,12 +4,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/audio_track.dart';
 import '../../providers/audio_provider.dart';
 import '../../providers/lyric_provider.dart';
+import '../../providers/transcription_subtitle_settings_provider.dart';
 import '../../providers/translation_subtitle_coordinator.dart';
 
 /// 播放页 AI 翻译字幕面板：
 /// - 当前曲目没有字幕时显示明显的“AI 翻译字幕”手动按钮；
 /// - 点击后在同一位置显示六步状态卡片（准备音频→上传→Gemini 听写→Index 翻译→保存 LRC→完成）；
-/// - 任务进行中按钮置灰并显示“翻译中…”，所有重复点击都会被协调器忽略；
+/// - 状态卡片右上角可收起；任务进行中收起只在后台继续，不取消任务、不释放单任务锁；
+/// - 收起后进行中主按钮显示“翻译中 · 查看进度”，再次点击只重新打开卡片，不重复发起；
+/// - 任务进行中其余触发显示“翻译中…”并忽略，失败保留原因与重试，成功后短暂展示自动收起；
 /// - 状态卡片只绑定任务发起时的曲目，切歌不取消任务也不会把结果串到别的歌。
 class TranslationSubtitleStatusBanner extends ConsumerWidget {
   const TranslationSubtitleStatusBanner({super.key, this.compact = false});
@@ -27,20 +30,30 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(transcriptionSubtitleSettingsProvider);
+    if (!settings.aiTranslationEnabled) return const SizedBox.shrink();
     final track = ref.watch(currentTrackProvider).value;
     if (track == null) return const SizedBox.shrink();
 
     final lyricState = ref.watch(lyricControllerProvider);
     final task = ref.watch(translationSubtitleCoordinatorProvider);
     final hasLyrics = lyricState.lyrics.isNotEmpty;
-    final matches = task.matchesTrack(track) &&
-        task.stage != TranslationSubtitleStage.idle;
+    final matches =
+        task.matchesTrack(track) && task.stage != TranslationSubtitleStage.idle;
+    final visible = matches && !task.cardHidden;
+    final busyForCurrent = task.busy && matches;
+    final hiddenFailureForCurrent =
+        matches &&
+        task.cardHidden &&
+        task.stage == TranslationSubtitleStage.failed;
 
-    if (matches) {
+    if (visible) {
       return _buildTaskCard(context, ref, track, task);
     }
-    if (hasLyrics) return const SizedBox.shrink();
-    return _buildManualActionCard(context, ref, track, task);
+    if (hasLyrics && !busyForCurrent && !hiddenFailureForCurrent) {
+      return const SizedBox.shrink();
+    }
+    return _buildManualActionCard(context, ref, track, task, busyForCurrent);
   }
 
   Widget _buildManualActionCard(
@@ -48,9 +61,11 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
     WidgetRef ref,
     AudioTrack track,
     TranslationSubtitleState task,
+    bool busyForCurrent,
   ) {
     final scheme = Theme.of(context).colorScheme;
     final busy = task.busy;
+    final canViewProgress = busyForCurrent && task.cardHidden;
     return Container(
       constraints: const BoxConstraints(maxWidth: 420),
       padding: EdgeInsets.all(compact ? 12 : 16),
@@ -62,42 +77,60 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.subtitles_outlined, size: compact ? 26 : 32, color: scheme.primary),
+          Icon(
+            Icons.subtitles_outlined,
+            size: compact ? 26 : 32,
+            color: scheme.primary,
+          ),
           const SizedBox(height: 8),
           Text(
             '当前曲目还没有字幕',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 4),
           Text(
-            busy
+            canViewProgress
+                ? '当前曲目字幕正在后台生成，点击“后台翻译中 · 查看进度”重新打开状态卡片；任务不会重复发起。'
+                : busy
                 ? '已有翻译任务正在进行，需等待完成、失败或取消后才能再次触发。'
                 : '仅手动触发：整首音频上传 Gemini 听写，再用 Index 翻译为中文 LRC。',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: busy
+              onPressed: canViewProgress
+                  ? () => ref
+                        .read(translationSubtitleCoordinatorProvider.notifier)
+                        .showCard()
+                  : busy
                   ? null
                   : () => ref
-                      .read(translationSubtitleCoordinatorProvider.notifier)
-                      .startFor(track),
-              icon: busy
+                        .read(translationSubtitleCoordinatorProvider.notifier)
+                        .startFor(track),
+              icon: canViewProgress
+                  ? const Icon(Icons.pending_actions)
+                  : busy
                   ? const SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.auto_awesome),
-              label: Text(busy ? '翻译中…' : 'AI 翻译字幕'),
+              label: Text(
+                canViewProgress
+                    ? '后台翻译中 · 查看进度'
+                    : busy
+                    ? '翻译中…'
+                    : 'AI 翻译字幕',
+              ),
             ),
           ),
         ],
@@ -138,7 +171,9 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
         color: scheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: failed ? scheme.error.withValues(alpha: 0.5) : scheme.outlineVariant,
+          color: failed
+              ? scheme.error.withValues(alpha: 0.5)
+              : scheme.outlineVariant,
         ),
       ),
       child: Column(
@@ -151,15 +186,15 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
                 completed
                     ? Icons.check_circle
                     : failed
-                        ? Icons.error_outline
-                        : cancelled
-                            ? Icons.cancel_outlined
-                            : Icons.auto_awesome,
+                    ? Icons.error_outline
+                    : cancelled
+                    ? Icons.cancel_outlined
+                    : Icons.auto_awesome,
                 color: completed
                     ? scheme.primary
                     : failed
-                        ? scheme.error
-                        : scheme.primary,
+                    ? scheme.error
+                    : scheme.primary,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -179,6 +214,17 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
                     color: scheme.primary,
                   ),
                 ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: task.busy ? '收起卡片（后台继续）' : '收起状态卡片',
+                onPressed: () => ref
+                    .read(translationSubtitleCoordinatorProvider.notifier)
+                    .hideCard(),
+                icon: const Icon(Icons.close, size: 20),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -227,12 +273,24 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                Tooltip(
+                  message: '收起卡片并在后台继续运行（不取消任务、不释放单任务锁）',
+                  child: TextButton.icon(
+                    onPressed: () => ref
+                        .read(translationSubtitleCoordinatorProvider.notifier)
+                        .hideCard(),
+                    icon: const Icon(Icons.minimize, size: 18),
+                    label: const Text('后台运行'),
+                  ),
+                ),
                 TextButton.icon(
                   onPressed: task.cancelling
                       ? null
                       : () => ref
-                          .read(translationSubtitleCoordinatorProvider.notifier)
-                          .cancelCurrent(),
+                            .read(
+                              translationSubtitleCoordinatorProvider.notifier,
+                            )
+                            .cancelCurrent(),
                   icon: const Icon(Icons.close, size: 18),
                   label: Text(task.cancelling ? '取消中…' : '取消'),
                 ),
@@ -247,8 +305,10 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
                   onPressed: task.busy
                       ? null
                       : () => ref
-                          .read(translationSubtitleCoordinatorProvider.notifier)
-                          .startFor(track),
+                            .read(
+                              translationSubtitleCoordinatorProvider.notifier,
+                            )
+                            .startFor(track),
                   icon: const Icon(Icons.refresh, size: 18),
                   label: const Text('重试'),
                 ),
@@ -315,9 +375,9 @@ class TranslationSubtitleStatusBanner extends ConsumerWidget {
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: fg,
-                  fontWeight: current ? FontWeight.bold : FontWeight.normal,
-                ),
+              color: fg,
+              fontWeight: current ? FontWeight.bold : FontWeight.normal,
+            ),
           ),
         ],
       ),

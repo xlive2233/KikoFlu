@@ -1,6 +1,7 @@
 package com.meteor.kikoeruflutter
 
 import android.content.Intent
+import android.os.Build
 import android.view.WindowManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,6 +19,8 @@ class MainActivity : AudioServiceActivity() {
     private var subtitleDirectoryPicker: SubtitleDirectoryPicker? = null
     private val screenAwakeChannelName = "com.meteor.kikoeruflutter/screen_awake"
     private val systemProxyChannelName = "com.meteor.kikoeruflutter/system_proxy"
+    private val aiSubtitleForegroundChannelName =
+        "com.meteor.kikoeruflutter/ai_subtitle_foreground"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,6 +56,54 @@ class MainActivity : AudioServiceActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getSystemProxy" -> result.success(getSystemProxy())
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            aiSubtitleForegroundChannelName
+        ).setMethodCallHandler { call, result ->
+            val extras = Intent(this, AiSubtitleForegroundService::class.java)
+            when (call.method) {
+                "start" -> {
+                    extras.putExtra(
+                        AiSubtitleForegroundService.EXTRA_TRACK_TITLE,
+                        call.argument<String>("trackTitle") ?: ""
+                    )
+                    extras.putExtra(
+                        AiSubtitleForegroundService.EXTRA_STEP,
+                        call.argument<String>("step") ?: "正在准备音频…"
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(extras)
+                    } else {
+                        startService(extras)
+                    }
+                    result.success(true)
+                }
+                "update" -> {
+                    if (AiSubtitleForegroundService.isRunning) {
+                        extras.putExtra(
+                            AiSubtitleForegroundService.EXTRA_TRACK_TITLE,
+                            call.argument<String>("trackTitle") ?: ""
+                        )
+                        extras.putExtra(
+                            AiSubtitleForegroundService.EXTRA_STEP,
+                            call.argument<String>("step") ?: ""
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(extras)
+                        } else {
+                            startService(extras)
+                        }
+                    }
+                    result.success(true)
+                }
+                "stop" -> {
+                    stopService(extras)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }

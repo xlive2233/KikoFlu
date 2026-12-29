@@ -5,6 +5,7 @@ import "package:flutter_riverpod/flutter_riverpod.dart";
 import "../models/audio_track.dart";
 import "../services/log_service.dart";
 import "../services/storage_service.dart";
+import "../services/transcription/ai_subtitle_background_service.dart";
 import "../services/transcription/gemini_batch_transcription_service.dart";
 import "../services/translation_subtitle/translation_subtitle_service.dart";
 import "auth_provider.dart";
@@ -25,12 +26,12 @@ enum TranslationSubtitleStage {
 }
 
 String translationTrackKey(AudioTrack track) => [
-      track.id,
-      track.hash ?? "",
-      track.workId ?? "",
-      track.title,
-      track.sourcePath ?? "",
-    ].join("|");
+  track.id,
+  track.hash ?? "",
+  track.workId ?? "",
+  track.title,
+  track.sourcePath ?? "",
+].join("|");
 
 class TranslationSubtitleState {
   const TranslationSubtitleState({
@@ -42,17 +43,19 @@ class TranslationSubtitleState {
     this.errorMessage,
     this.cancelling = false,
     this.stepIndex = 0,
+    this.cardHidden = false,
   });
 
   const TranslationSubtitleState.idle()
-      : busy = false,
-        trackKey = null,
-        trackTitle = null,
-        stage = TranslationSubtitleStage.idle,
-        message = null,
-        errorMessage = null,
-        cancelling = false,
-        stepIndex = 0;
+    : busy = false,
+      trackKey = null,
+      trackTitle = null,
+      stage = TranslationSubtitleStage.idle,
+      message = null,
+      errorMessage = null,
+      cancelling = false,
+      stepIndex = 0,
+      cardHidden = false;
 
   final bool busy;
   final String? trackKey;
@@ -61,8 +64,12 @@ class TranslationSubtitleState {
   final String? message;
   final String? errorMessage;
   final bool cancelling;
+
   /// 当前流水线步骤索引：0 准备 1 上传 2 Gemini 3 Index 4 保存 5 完成。
   final int stepIndex;
+
+  /// 仅控制播放页状态卡片是否收起；不影响后台任务、步骤和全局单任务锁。
+  final bool cardHidden;
 
   bool matchesTrack(AudioTrack track) =>
       trackKey != null && trackKey == translationTrackKey(track);
@@ -76,6 +83,7 @@ class TranslationSubtitleState {
     String? errorMessage,
     bool? cancelling,
     int? stepIndex,
+    bool? cardHidden,
   }) {
     return TranslationSubtitleState(
       busy: busy ?? this.busy,
@@ -86,6 +94,7 @@ class TranslationSubtitleState {
       errorMessage: errorMessage ?? this.errorMessage,
       cancelling: cancelling ?? this.cancelling,
       stepIndex: stepIndex ?? this.stepIndex,
+      cardHidden: cardHidden ?? this.cardHidden,
     );
   }
 }
@@ -94,18 +103,26 @@ class TranslationSubtitleState {
 /// 切歌不会取消任务，状态只绑定任务发起时的曲目；完成后字幕保存到对应曲目。
 class TranslationSubtitleCoordinator
     extends StateNotifier<TranslationSubtitleState> {
-  TranslationSubtitleCoordinator(this._ref)
-      : super(const TranslationSubtitleState.idle());
+  TranslationSubtitleCoordinator(
+    this._ref, {
+    Duration successAutoHideDuration = const Duration(milliseconds: 1800),
+  }) : _successAutoHideDuration = successAutoHideDuration,
+       super(const TranslationSubtitleState.idle());
 
   final Ref _ref;
+  final Duration _successAutoHideDuration;
+  final AiSubtitleBackgroundService _background = AiSubtitleBackgroundService();
   final LogService _log = LogService.instance;
   int _serial = 0;
   bool _cancelRequested = false;
+  Timer? _autoHideTimer;
 
   @override
   void dispose() {
+    _autoHideTimer?.cancel();
     _cancelRequested = true;
     _serial++;
+    unawaited(_background.stop());
     super.dispose();
   }
 
@@ -119,8 +136,14 @@ class TranslationSubtitleCoordinator
     }
 
     final settings = _ref.read(transcriptionSubtitleSettingsProvider);
+    if (!settings.aiTranslationEnabled) {
+      _log.captureOutput(
+        '[TranslationSubtitle] AI 翻译总开关未开启，忽略触发: title="${_safeTitle(track)}"',
+      );
+      return;
+    }
     final trackKey = translationTrackKey(track);
-    if (!settings.canSubmit) {
+    if (!settings.canStartAiTranslation) {
       final missing = _missingSettingReason(settings);
       _log.captureOutput(
         '[TranslationSubtitle] 无法开始字幕: title="${_safeTitle(track)}", '
@@ -132,12 +155,14 @@ class TranslationSubtitleCoordinator
         trackTitle: _safeTitle(track),
         stage: TranslationSubtitleStage.failed,
         errorMessage: "无法生成字幕：$missing",
+        cardHidden: false,
       );
       return;
     }
 
     final serial = ++_serial;
     _cancelRequested = false;
+    _autoHideTimer?.cancel();
     _log.captureOutput(
       '[TranslationSubtitle] 手动开始生成字幕: title="${_safeTitle(track)}", '
       'workId=${track.workId ?? '-'}, source=${settings.source.name}, '
@@ -151,6 +176,9 @@ class TranslationSubtitleCoordinator
       message: "正在准备音频…",
     );
 
+    unawaited(
+      _background.start(trackTitle: _safeTitle(track), step: "正在准备音频…"),
+    );
     unawaited(_generate(track, settings, serial, trackKey));
   }
 
@@ -182,16 +210,18 @@ class TranslationSubtitleCoordinator
           _ => state.stepIndex,
         },
       );
+      unawaited(_background.update(trackTitle: title, step: message));
     }
 
     TranslationSubtitleState cancelledState() => TranslationSubtitleState(
-          busy: false,
-          trackKey: trackKey,
-          trackTitle: title,
-          stage: TranslationSubtitleStage.cancelled,
-          message: "已取消字幕生成",
-          stepIndex: state.stepIndex,
-        );
+      busy: false,
+      trackKey: trackKey,
+      trackTitle: title,
+      stage: TranslationSubtitleStage.cancelled,
+      message: "已取消字幕生成",
+      stepIndex: state.stepIndex,
+      cardHidden: false,
+    );
 
     try {
       final auth = _ref.read(authProvider);
@@ -223,20 +253,22 @@ class TranslationSubtitleCoordinator
       );
       if (!mounted || _serial != serial) return;
       if (subtitle == null || _cancelRequested) {
+        unawaited(_background.stop());
         state = cancelledState();
         return;
       }
 
       applyStage(TranslationSubtitleStage.saving, "正在保存中文字幕 LRC…");
-      await _ref.read(lyricControllerProvider.notifier).applyGeneratedLyrics(
-        track: track,
-        subtitle: subtitle,
-      );
+      await _ref
+          .read(lyricControllerProvider.notifier)
+          .applyGeneratedLyrics(track: track, subtitle: subtitle);
       if (!mounted || _serial != serial) return;
       if (_cancelRequested) {
+        unawaited(_background.stop());
         state = cancelledState();
         return;
       }
+      _autoHideTimer?.cancel();
       state = TranslationSubtitleState(
         busy: false,
         trackKey: trackKey,
@@ -244,10 +276,22 @@ class TranslationSubtitleCoordinator
         stage: TranslationSubtitleStage.completed,
         message: "中文字幕已生成并载入",
         stepIndex: 5,
+        cardHidden: false,
       );
+      // 成功提示短暂展示后自动收起；字幕已在上方写入歌词状态。
+      _autoHideTimer = Timer(_successAutoHideDuration, () {
+        if (!mounted || _serial != serial) return;
+        if (state.stage != TranslationSubtitleStage.completed ||
+            state.trackKey != trackKey) {
+          return;
+        }
+        state = state.copyWith(cardHidden: true);
+      });
+      unawaited(_background.stop());
     } catch (error) {
       if (!mounted || _serial != serial) return;
       if (_cancelRequested) {
+        unawaited(_background.stop());
         state = cancelledState();
         return;
       }
@@ -261,6 +305,8 @@ class TranslationSubtitleCoordinator
         'workId=${track.workId ?? '-'}, reason=$reason, status=${statusCode ?? '-'}, '
         'detail=$detail',
       );
+      _autoHideTimer?.cancel();
+      unawaited(_background.stop());
       state = TranslationSubtitleState(
         busy: false,
         trackKey: trackKey,
@@ -268,18 +314,30 @@ class TranslationSubtitleCoordinator
         stage: TranslationSubtitleStage.failed,
         errorMessage: _displayReason(reason, statusCode, exception?.message),
         stepIndex: failedStepIndex,
+        cardHidden: false,
       );
     }
+  }
+
+  /// 仅收起播放页状态卡片；后台任务、阶段与全局单任务锁保持不变。
+  void hideCard() {
+    if (!mounted || state.stage == TranslationSubtitleStage.idle) return;
+    if (state.cardHidden) return;
+    state = state.copyWith(cardHidden: true);
+  }
+
+  /// 重新打开当前任务（或最近一次失败/取消）的播放页状态卡片，不发起新任务。
+  void showCard() {
+    if (!mounted || state.stage == TranslationSubtitleStage.idle) return;
+    if (!state.cardHidden) return;
+    state = state.copyWith(cardHidden: false);
   }
 
   /// 请求取消当前任务；锁在底层请求返回后才释放，避免取消后立刻并发。
   void cancelCurrent() {
     if (!state.busy || _cancelRequested) return;
     _cancelRequested = true;
-    state = state.copyWith(
-      cancelling: true,
-      message: "正在取消…",
-    );
+    state = state.copyWith(cancelling: true, message: "正在取消…");
   }
 
   String _missingSettingReason(TranscriptionSubtitleSettings settings) {
@@ -355,6 +413,7 @@ class TranslationSubtitleCoordinator
 }
 
 final translationSubtitleCoordinatorProvider =
-    StateNotifierProvider<TranslationSubtitleCoordinator, TranslationSubtitleState>(
-  (ref) => TranslationSubtitleCoordinator(ref),
-);
+    StateNotifierProvider<
+      TranslationSubtitleCoordinator,
+      TranslationSubtitleState
+    >((ref) => TranslationSubtitleCoordinator(ref));

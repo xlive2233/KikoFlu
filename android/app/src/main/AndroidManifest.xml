@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     
     <!-- Notification permission (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -82,6 +83,12 @@
             </intent-filter>
         </service>
         
+        <!-- AI subtitle foreground task notification/keepalive; separate from audio playback service -->
+        <service
+            android:name=".AiSubtitleForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Receiver for media button events -->
         <receiver 
             android:name="com.ryanheise.audioservice.MediaButtonReceiver"

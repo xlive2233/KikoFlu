@@ -81,6 +81,7 @@ Future<void> _enableGoogleLive(ProviderContainer container) async {
     apiKey: 'test-key',
     googleModel: 'gemini-transcribe-1',
   );
+  await settings.setAiTranslationEnabled(true);
   await Future<void>.delayed(const Duration(milliseconds: 20));
 }
 

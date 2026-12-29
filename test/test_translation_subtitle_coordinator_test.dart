@@ -48,13 +48,13 @@ class MockTranslationService implements TranslationSubtitleServiceBase {
 }
 
 AudioTrack _track(String id) => AudioTrack(
-      id: id,
-      title: '$id.mp3',
-      url: 'https://media.example.com/$id.mp3',
-      hash: 'hash-$id',
-      workId: 42,
-      sourcePath: 'Disc/$id.mp3',
-    );
+  id: id,
+  title: '$id.mp3',
+  url: 'https://media.example.com/$id.mp3',
+  hash: 'hash-$id',
+  workId: 42,
+  sourcePath: 'Disc/$id.mp3',
+);
 
 GeneratedSubtitle _subtitle(String text, {bool transcriptionOnly = false}) =>
     GeneratedSubtitle(
@@ -71,25 +71,16 @@ GeneratedSubtitle _subtitle(String text, {bool transcriptionOnly = false}) =>
     );
 
 Future<void> _configureGoogle(ProviderContainer container) async {
-  final settings = container.read(transcriptionSubtitleSettingsProvider.notifier);
+  final settings = container.read(
+    transcriptionSubtitleSettingsProvider.notifier,
+  );
   await Future<void>.delayed(const Duration(milliseconds: 30));
   await settings.setSource(TranscriptionSubtitleSource.googleLive);
   await settings.updateGoogle(
     apiKey: 'test-key',
     googleModel: 'gemini-transcribe-1',
   );
-  await Future<void>.delayed(const Duration(milliseconds: 20));
-}
-
-Future<void> _configureSelfHosted(ProviderContainer container) async {
-  final settings = container.read(transcriptionSubtitleSettingsProvider.notifier);
-  await Future<void>.delayed(const Duration(milliseconds: 30));
-  await settings.setSource(TranscriptionSubtitleSource.selfHosted);
-  await settings.updateConnection(
-    baseUrl: 'http://transl.example:2370',
-    username: 'demo-user',
-    password: 'demo-password',
-  );
+  await settings.setAiTranslationEnabled(true);
   await Future<void>.delayed(const Duration(milliseconds: 20));
 }
 
@@ -131,8 +122,9 @@ void main() {
 
     final track = _track('track-1');
     await _addTrack(container, trackChanges, track);
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(track);
     await Future<void>.delayed(const Duration(milliseconds: 30));
 
@@ -167,10 +159,18 @@ void main() {
       await trackChanges.close();
     });
 
+    final settings = container.read(
+      transcriptionSubtitleSettingsProvider.notifier,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await settings.setAiTranslationEnabled(true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
     container.read(currentTrackProvider);
     final track = _track('track-1');
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(track);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
@@ -179,7 +179,9 @@ void main() {
     expect(coordinator.state.stage, TranslationSubtitleStage.failed);
     expect(coordinator.state.errorMessage, contains('无法生成字幕'));
     expect(coordinator.state.matchesTrack(track), isTrue);
-    final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
+    final logs = LogService.instance.logs
+        .map((entry) => entry.message)
+        .join('\n');
     expect(logs, isNot(contains('demo-password')));
   });
 
@@ -192,18 +194,20 @@ void main() {
       overrides: [
         currentTrackProvider.overrideWith((ref) => trackChanges.stream),
         translationSubtitleServiceProvider.overrideWithValue(mock),
+        geminiTranscriptionServiceProvider.overrideWithValue(mock),
       ],
     );
     addTearDown(() async {
       container.dispose();
       await trackChanges.close();
     });
-    await _configureSelfHosted(container);
+    await _configureGoogle(container);
 
     container.read(currentTrackProvider);
     final track = _track('track-1');
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(track);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
@@ -212,10 +216,11 @@ void main() {
     expect(coordinator.state.stage, TranslationSubtitleStage.failed);
     expect(coordinator.state.errorMessage, '网络连接失败，请检查服务地址');
     expect(coordinator.state.matchesTrack(track), isTrue);
-    final logs = LogService.instance.logs.map((entry) => entry.message).join('\n');
+    final logs = LogService.instance.logs
+        .map((entry) => entry.message)
+        .join('\n');
     expect(logs, contains('生成失败'));
-    expect(logs, isNot(contains('demo-password')));
-    expect(logs, isNot(contains('demo-user')));
+    expect(logs, isNot(contains('test-key')));
     expect(logs, contains('detail=网络连接失败'));
   });
 
@@ -240,8 +245,9 @@ void main() {
     final first = _track('track-1');
     final second = _track('track-2');
     await _addTrack(container, trackChanges, first);
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(first);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
@@ -273,8 +279,10 @@ void main() {
     await coordinator.startFor(second);
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(mock.submitted.map((t) => t.id), ['track-1', 'track-2']);
-    expect(container.read(lyricControllerProvider).lyrics.single.text,
-        '第二首中文字幕');
+    expect(
+      container.read(lyricControllerProvider).lyrics.single.text,
+      '第二首中文字幕',
+    );
   });
 
   test('切换曲目但不点击时绝不会自动调用翻译服务', () async {
@@ -299,7 +307,10 @@ void main() {
     await _addTrack(container, trackChanges, _track('track-2'));
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(mock.submitted, isEmpty);
-    expect(container.read(translationSubtitleCoordinatorProvider).busy, isFalse);
+    expect(
+      container.read(translationSubtitleCoordinatorProvider).busy,
+      isFalse,
+    );
   });
 
   test('取消后保持锁到请求返回，释放后才允许下一次手动任务', () async {
@@ -323,8 +334,9 @@ void main() {
     final first = _track('track-1');
     final second = _track('track-2');
     await _addTrack(container, trackChanges, first);
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(first);
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(coordinator.state.busy, isTrue);
@@ -354,8 +366,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final trackChanges = StreamController<AudioTrack?>();
     final mock = MockTranslationService()
-      ..error =
-          const TranslationSubtitleException('翻译失败', message: 'HTTP 500：rate limited');
+      ..error = const TranslationSubtitleException(
+        '翻译失败',
+        message: 'HTTP 500：rate limited',
+      );
     final container = ProviderContainer(
       overrides: [
         currentTrackProvider.overrideWith((ref) => trackChanges.stream),
@@ -371,13 +385,115 @@ void main() {
 
     final track = _track('track-g');
     await _addTrack(container, trackChanges, track);
-    final coordinator =
-        container.read(translationSubtitleCoordinatorProvider.notifier);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
     await coordinator.startFor(track);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(coordinator.state.busy, isFalse);
     expect(coordinator.state.errorMessage, contains('字幕翻译失败：HTTP 500'));
     expect(container.read(lyricControllerProvider).lyrics, isEmpty);
+  });
+
+  test('收起进行中卡片不取消不释放锁，重开不重复发起；完成后自动收起', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService()
+      ..pending = Completer<GeneratedSubtitle?>();
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+        geminiTranscriptionServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+    await _configureGoogle(container);
+
+    final track = _track('track-hide');
+    await _addTrack(container, trackChanges, track);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(coordinator.state.busy, isTrue);
+    expect(coordinator.state.cardHidden, isFalse);
+
+    coordinator.hideCard();
+    expect(coordinator.state.cardHidden, isTrue);
+    expect(coordinator.state.busy, isTrue);
+    expect(coordinator.state.stage, TranslationSubtitleStage.translating);
+
+    // 收起后任务锁仍在：重复触发被忽略，不会再次提交。
+    await coordinator.startFor(track);
+    expect(mock.submitted, hasLength(1));
+    expect(coordinator.state.busy, isTrue);
+
+    coordinator.showCard();
+    expect(coordinator.state.cardHidden, isFalse);
+    expect(mock.submitted, hasLength(1));
+
+    mock.pending!.complete(_subtitle('自动收起', transcriptionOnly: true));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(coordinator.state.stage, TranslationSubtitleStage.completed);
+    expect(coordinator.state.cardHidden, isFalse);
+    expect(container.read(lyricControllerProvider).lyrics.single.text, '自动收起');
+
+    await Future<void>.delayed(const Duration(milliseconds: 1900));
+    expect(coordinator.state.stage, TranslationSubtitleStage.completed);
+    expect(coordinator.state.cardHidden, isTrue);
+    expect(coordinator.state.busy, isFalse);
+  });
+
+  test('失败不自动收起，关闭失败卡片后释放锁可重新发起', () async {
+    SharedPreferences.setMockInitialValues({});
+    final trackChanges = StreamController<AudioTrack?>();
+    final mock = MockTranslationService()
+      ..error = const TranslationSubtitleException('网络连接失败');
+    final container = ProviderContainer(
+      overrides: [
+        currentTrackProvider.overrideWith((ref) => trackChanges.stream),
+        translationSubtitleServiceProvider.overrideWithValue(mock),
+        geminiTranscriptionServiceProvider.overrideWithValue(mock),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await trackChanges.close();
+    });
+    await _configureGoogle(container);
+
+    final track = _track('track-fail-close');
+    await _addTrack(container, trackChanges, track);
+    final coordinator = container.read(
+      translationSubtitleCoordinatorProvider.notifier,
+    );
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(coordinator.state.stage, TranslationSubtitleStage.failed);
+    expect(coordinator.state.errorMessage, '网络连接失败，请检查服务地址');
+    expect(coordinator.state.cardHidden, isFalse);
+
+    // 失败不会自动收起。
+    await Future<void>.delayed(const Duration(milliseconds: 1900));
+    expect(coordinator.state.stage, TranslationSubtitleStage.failed);
+    expect(coordinator.state.cardHidden, isFalse);
+
+    coordinator.hideCard();
+    expect(coordinator.state.cardHidden, isTrue);
+    expect(coordinator.state.busy, isFalse);
+
+    mock.error = null;
+    mock.result = _subtitle('重试成功', transcriptionOnly: true);
+    await coordinator.startFor(track);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(mock.submitted, hasLength(2));
+    expect(coordinator.state.cardHidden, isFalse);
+    expect(coordinator.state.stage, TranslationSubtitleStage.completed);
   });
 }

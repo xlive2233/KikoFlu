@@ -291,45 +291,69 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
           ),
           const SizedBox(height: 16),
           SettingsSectionCard(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'AI 翻译字幕（仅手动触发）',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'AI 翻译',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '不会随播放、切歌或无字幕自动触发，也不会自动调用 Gemini 或 Index 接口。只有播放页点击“AI 翻译字幕”按钮才会开始整批转录与翻译；处理期间所有重复点击和切歌都不会并发执行。',
+                    subtitle: const Text(
+                      '默认关闭。关闭时播放页不显示 AI 翻译入口，也不会发起任何 Gemini 或 Index 请求；已有手动字幕与本地 TTS 不受影响。',
                       style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      '字幕来源',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
+                    value: transl.aiTranslationEnabled,
+                    onChanged: (enabled) => ref
+                        .read(transcriptionSubtitleSettingsProvider.notifier)
+                        .setAiTranslationEnabled(enabled),
+                  ),
+                  if (transl.aiTranslationEnabled) ...[
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<TranscriptionSubtitleSource>(
-                      initialValue: transl.source,
-                      decoration: const InputDecoration(labelText: '字幕来源'),
-                      items: const [
-                        DropdownMenuItem(
-                          value: TranscriptionSubtitleSource.selfHosted,
-                          child: Text('自建听写服务（听写 + 翻译）'),
-                        ),
-                        DropdownMenuItem(
-                          value: TranscriptionSubtitleSource.googleLive,
-                          child: Text('Google AI Studio 整批转录（听写 + Index 中文翻译）'),
-                        ),
-                      ],
+                    const Text(
+                      '工作流',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey<String>(transl.workflowId),
+                      initialValue: transl.workflowId,
+                      decoration: const InputDecoration(labelText: '工作流'),
+                      items: kSubtitleTranslationWorkflows
+                          .map(
+                            (workflow) => DropdownMenuItem<String>(
+                              value: workflow.id,
+                              child: Text(workflow.name),
+                            ),
+                          )
+                          .toList(),
                       onChanged: (value) {
                         if (value == null) return;
                         ref
-                            .read(transcriptionSubtitleSettingsProvider.notifier)
-                            .setSource(value);
+                            .read(
+                              transcriptionSubtitleSettingsProvider.notifier,
+                            )
+                            .setWorkflow(value);
                       },
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      transl.workflow.description,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      '不会随播放、切歌或无字幕自动触发，也不会自动调用 Gemini 或 Index 接口。只有播放页点击“AI 翻译字幕”按钮才会开始整批转录与翻译；处理期间所有重复点击和切歌都不会并发执行。',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                     const SizedBox(height: 12),
                     if (transl.isGoogleLive) ...[
@@ -358,13 +382,17 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         initialValue: transl.googleModel,
                         decoration: const InputDecoration(labelText: '整批转录模型'),
                         items: kGoogleTranscriptionModels
-                            .map((model) => DropdownMenuItem(
-                                  value: model,
-                                  child: Text(model),
-                                ))
+                            .map(
+                              (model) => DropdownMenuItem(
+                                value: model,
+                                child: Text(model),
+                              ),
+                            )
                             .toList(),
                         onChanged: (value) => ref
-                            .read(transcriptionSubtitleSettingsProvider.notifier)
+                            .read(
+                              transcriptionSubtitleSettingsProvider.notifier,
+                            )
                             .updateGoogle(googleModel: value),
                       ),
                       const SizedBox(height: 12),
@@ -378,12 +406,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                           DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
                         ],
                         onChanged: (value) => ref
-                            .read(transcriptionSubtitleSettingsProvider.notifier)
+                            .read(
+                              transcriptionSubtitleSettingsProvider.notifier,
+                            )
                             .setLanguages(sourceLang: value),
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '播放页手动点击“AI 翻译字幕”后，将整首音频上传到 Gemini 整批转录模型（暂停/切后台不会中断），随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。不会自动翻译。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
+                        '播放页手动点击“AI 翻译字幕”后，将整首音频上传到 Gemini 整批转录模型，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。任务在后台继续运行，Android 会显示“AI 字幕处理中”前台通知（若系统询问通知权限请允许，便于查看进度和返回 App）；完成后通知自动移除。不会自动翻译。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ] else ...[
@@ -422,15 +452,32 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                           Expanded(
                             child: DropdownButtonFormField<String>(
                               initialValue: transl.sourceLang,
-                              decoration: const InputDecoration(labelText: '源语言'),
+                              decoration: const InputDecoration(
+                                labelText: '源语言',
+                              ),
                               items: const [
-                                DropdownMenuItem(value: 'ja', child: Text('日语')),
-                                DropdownMenuItem(value: 'en', child: Text('英语')),
-                                DropdownMenuItem(value: 'ko', child: Text('韩语')),
-                                DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
+                                DropdownMenuItem(
+                                  value: 'ja',
+                                  child: Text('日语'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'en',
+                                  child: Text('英语'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'ko',
+                                  child: Text('韩语'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'zh-cn',
+                                  child: Text('中文'),
+                                ),
                               ],
                               onChanged: (value) => ref
-                                  .read(transcriptionSubtitleSettingsProvider.notifier)
+                                  .read(
+                                    transcriptionSubtitleSettingsProvider
+                                        .notifier,
+                                  )
                                   .setLanguages(sourceLang: value),
                             ),
                           ),
@@ -438,15 +485,32 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                           Expanded(
                             child: DropdownButtonFormField<String>(
                               initialValue: transl.targetLang,
-                              decoration: const InputDecoration(labelText: '目标语言'),
+                              decoration: const InputDecoration(
+                                labelText: '目标语言',
+                              ),
                               items: const [
-                                DropdownMenuItem(value: 'zh-cn', child: Text('中文')),
-                                DropdownMenuItem(value: 'en', child: Text('英语')),
-                                DropdownMenuItem(value: 'ja', child: Text('日语')),
-                                DropdownMenuItem(value: 'ko', child: Text('韩语')),
+                                DropdownMenuItem(
+                                  value: 'zh-cn',
+                                  child: Text('中文'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'en',
+                                  child: Text('英语'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'ja',
+                                  child: Text('日语'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'ko',
+                                  child: Text('韩语'),
+                                ),
                               ],
                               onChanged: (value) => ref
-                                  .read(transcriptionSubtitleSettingsProvider.notifier)
+                                  .read(
+                                    transcriptionSubtitleSettingsProvider
+                                        .notifier,
+                                  )
                                   .setLanguages(targetLang: value),
                             ),
                           ),
@@ -458,10 +522,17 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ],
+                  ] else ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'AI 翻译已关闭：播放页不会显示 AI 翻译入口，也不会发起 Gemini 或 Index 请求。已有手动字幕、字幕库和本地 TTS 保持原样。',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
+          ),
           const SizedBox(height: 16),
           SettingsSectionCard(
             child: Padding(
