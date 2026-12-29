@@ -36,7 +36,7 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
     this.segmentDuration = const Duration(minutes: 5),
     this.chunkBytes = 3200,
     this.chunkInterval = const Duration(milliseconds: 100),
-    this.tailWait = const Duration(seconds: 2),
+    this.tailWait = const Duration(seconds: 45),
     this.setupTimeout = const Duration(seconds: 15),
   });
 
@@ -97,6 +97,9 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
       }
       if (pcm.isEmpty) break;
 
+      final decodedMs = pcm.length ~/ 32; // 16 kHz / mono / s16 → 32 字节/ms
+      _log.captureOutput(
+          '[GeminiLive] 解码 PCM: bytes=${pcm.length}, ms=$decodedMs, segmentStartMs=$startMs');
       final segmentUtterances = await _transcribeSegment(
         pcm: pcm,
         startMs: startMs,
@@ -105,9 +108,15 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
         model: model,
         isAlive: stillAlive,
       );
-      utterances.addAll(segmentUtterances);
-
-      final decodedMs = pcm.length ~/ 32; // 16 kHz / mono / s16 → 32 字节/ms
+      _log.captureOutput(
+          '[GeminiLive] 分段听写完成: segmentStartMs=$startMs, 话轮数=${segmentUtterances.length}');
+      for (final u in segmentUtterances) {
+        utterances.add(_Utterance(
+          startMs: startMs + u.startMs,
+          endMs: u.endMs == null ? null : startMs + u.endMs!,
+          text: u.text,
+        ));
+      }
       startMs += decodedMs;
       final expectedMs = segmentMs > 0 ? segmentMs : decodedMs;
       final reachedEnd =
@@ -126,6 +135,7 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
     valid.sort((a, b) => a.startTime.compareTo(b.startTime));
     _normalizeTimes(valid);
 
+    _log.captureOutput('[GeminiLive] 最终文本条数=${valid.length}');
     if (valid.isEmpty) {
       throw const TranslationSubtitleException(
         '解析失败',
@@ -194,32 +204,60 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
     required bool Function() isAlive,
   }) async {
     final socket = await _connect(apiKey);
-    final completer = Completer<void>();
+    final setupCompleter = Completer<void>();
+    final endCompleter = Completer<void>();
     final utterances = <_Utterance>[];
     final buffer = StringBuffer();
+    final fallbackBuffer = StringBuffer();
     int? utteranceStartMs;
     int? utteranceEndMs;
+    var lastUtteranceEndMs = 0;
+    var setupDone = false;
+    var audioEnded = false;
+    var sawFinalInputAfterEnd = false;
+    var receivedMessageCount = 0;
     Object? segmentError;
+    Timer? finalSettleTimer;
 
     late final StreamSubscription<dynamic> sub;
 
     void finalizeCurrent({int? endMs}) {
-      final text = buffer.toString().trim();
+      final inputText = buffer.toString().trim();
+      final fallbackText = fallbackBuffer.toString().trim();
+      final text = _isValidText(inputText)
+          ? inputText
+          : (_isValidText(fallbackText) ? fallbackText : '');
+      final start = utteranceStartMs ?? lastUtteranceEndMs;
+      final resolvedEnd = endMs ?? utteranceEndMs;
       if (_isValidText(text)) {
         utterances.add(_Utterance(
-          startMs: utteranceStartMs ?? 0,
-          endMs: endMs ?? utteranceEndMs,
+          startMs: start,
+          endMs: resolvedEnd,
           text: text,
         ));
+        lastUtteranceEndMs = resolvedEnd ?? start;
       }
       buffer.clear();
+      fallbackBuffer.clear();
       utteranceStartMs = null;
       utteranceEndMs = null;
     }
 
+    void completeEnd(String signal) {
+      if (!audioEnded || endCompleter.isCompleted) return;
+      _log.captureOutput('[GeminiLive] 收尾信号: $signal, 已收消息=$receivedMessageCount');
+      endCompleter.complete();
+    }
+
+    void failSegment(TranslationSubtitleException error) {
+      segmentError ??= error;
+      if (!setupCompleter.isCompleted) setupCompleter.completeError(error);
+      if (!endCompleter.isCompleted) endCompleter.complete();
+    }
+
     sub = socket.messages.listen((raw) {
       if (!isAlive()) {
-        completer.complete();
+        if (!endCompleter.isCompleted) endCompleter.complete();
         return;
       }
       Map<String, dynamic>? msg;
@@ -229,20 +267,23 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
           if (decoded is Map<String, dynamic>) msg = decoded;
         }
       } catch (_) {
-        // 无法解析的单条消息忽略，不炸整段。
+        _log.captureOutput('[GeminiLive] recv 非 JSON 消息，已忽略: len=${raw.toString().length}');
         return;
       }
       if (msg == null) return;
+      receivedMessageCount++;
+      _log.captureOutput('[GeminiLive] recv ${_describeMessage(msg)}');
 
       final error = msg['error'];
       if (error is Map<String, dynamic>) {
-        segmentError = _mapError(error);
-        if (!completer.isCompleted) completer.complete();
+        failSegment(_mapError(error));
         return;
       }
 
       if (msg['setupComplete'] != null) {
-        if (!completer.isCompleted) completer.complete();
+        setupDone = true;
+        _log.captureOutput('[GeminiLive] setupComplete');
+        if (!setupCompleter.isCompleted) setupCompleter.complete();
         return;
       }
 
@@ -251,11 +292,13 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
         final type = voice['type']?.toString() ?? '';
         final offsetMs = _parseOffset(voice['audioOffset']?.toString());
         if (type == 'ACTIVITY_START') {
-          if (utteranceStartMs != null || buffer.isNotEmpty) finalizeCurrent();
+          if (utteranceStartMs != null || buffer.isNotEmpty || fallbackBuffer.isNotEmpty) {
+            finalizeCurrent();
+          }
           utteranceStartMs = offsetMs;
         } else if (type == 'ACTIVITY_END') {
           utteranceEndMs = offsetMs;
-          finalizeCurrent(endMs: offsetMs);
+          // 不在这里立刻收尾：最终 inputTranscription/turnComplete 可能稍后才到。
         }
       }
 
@@ -264,9 +307,7 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
         final interim = sc['interimInputTranscription'];
         if (interim is Map<String, dynamic>) {
           final text = interim['text']?.toString() ?? '';
-          if (text.isNotEmpty) {
-            _merge(buffer, text);
-          }
+          if (text.isNotEmpty) _merge(buffer, text);
         }
         final finalTx = sc['inputTranscription'];
         if (finalTx is Map<String, dynamic>) {
@@ -274,15 +315,64 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
           if (text.isNotEmpty) {
             buffer.clear();
             buffer.write(text);
+            if (audioEnded) {
+              sawFinalInputAfterEnd = true;
+              // 最终 inputTranscription 后通常紧跟 turnComplete/close；短暂等待避免过早截断时间轴。
+              finalSettleTimer?.cancel();
+              finalSettleTimer = Timer(const Duration(milliseconds: 250), () {
+                completeEnd('inputTranscription');
+              });
+            }
+          }
+        }
+        final outputTx = sc['outputTranscription'];
+        if (outputTx is Map<String, dynamic>) {
+          final text = outputTx['text']?.toString() ?? '';
+          if (text.isNotEmpty) _merge(fallbackBuffer, text);
+        }
+        final modelTurn = sc['modelTurn'];
+        if (modelTurn is Map<String, dynamic>) {
+          final parts = modelTurn['parts'];
+          if (parts is List) {
+            for (final part in parts) {
+              if (part is Map<String, dynamic>) {
+                final text = part['text']?.toString() ?? '';
+                if (text.isNotEmpty) _merge(fallbackBuffer, text);
+              }
+            }
           }
         }
         if (sc['turnComplete'] == true) {
           finalizeCurrent();
+          finalSettleTimer?.cancel();
+          completeEnd('turnComplete');
         }
       }
     }, onError: (Object error) {
-      segmentError = TranslationSubtitleException('连接失败', message: _clean(error));
-      if (!completer.isCompleted) completer.complete();
+      _log.captureOutput('[GeminiLive] onError: ${_clean(error)}');
+      failSegment(TranslationSubtitleException('连接失败', message: _clean(error)));
+    }, onDone: () {
+      final code = socket.closeCode;
+      final reason = socket.closeReason;
+      _log.captureOutput(
+          '[GeminiLive] onDone code=${code ?? 'unknown'}, reason=${reason ?? ''}, setup=$setupDone, audioEnded=$audioEnded, recv=$receivedMessageCount');
+      if (!endCompleter.isCompleted) endCompleter.complete();
+      if (!setupCompleter.isCompleted) {
+        final detail = '连接在 setupComplete 前关闭 code=${code ?? 'unknown'}'
+            '${reason != null && reason.isNotEmpty ? ' reason=${_clean(reason)}' : ''}';
+        final err = TranslationSubtitleException('连接中断', message: detail);
+        segmentError ??= err;
+        setupCompleter.completeError(err);
+        return;
+      }
+      if (code != null && code != 1000) {
+        final detail = '连接关闭 code=$code'
+            '${reason != null && reason.isNotEmpty ? ' reason=${_clean(reason)}' : ''}';
+        final err = TranslationSubtitleException('连接中断', message: detail);
+        segmentError ??= err;
+      } else if (!audioEnded && !setupDone) {
+        segmentError ??= const TranslationSubtitleException('连接中断', message: '连接提前关闭');
+      }
     });
 
     try {
@@ -306,10 +396,15 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
         },
       }));
 
-      await completer.future.timeout(setupTimeout, onTimeout: () {
-        throw const TranslationSubtitleException('超时', message: '等待转录会话初始化超时');
-      });
+      try {
+        await setupCompleter.future.timeout(setupTimeout, onTimeout: () {
+          throw const TranslationSubtitleException('超时', message: '等待转录会话初始化超时');
+        });
+      } on TranslationSubtitleException {
+        rethrow;
+      }
       if (segmentError != null) throw segmentError!;
+      if (!isAlive()) return <_Utterance>[];
 
       // 按 100 ms 分片实时发送；每片前检查取消状态。
       final chunkMs = chunkInterval.inMilliseconds;
@@ -335,17 +430,81 @@ class GeminiLiveTranscriptionService implements TranslationSubtitleServiceBase {
       }
 
       socket.sendText(jsonEncode(<String, dynamic>{
-        'realtimeInput': <String, dynamic>{'audioStreamEnd': <String, dynamic>{}},
+        'realtimeInput': <String, dynamic>{'audioStreamEnd': true},
       }));
+      audioEnded = true;
+      _log.captureOutput(
+          '[GeminiLive] 已发送 audioStreamEnd=true，等待最终转录（最长 ${tailWait.inMilliseconds}ms）');
 
-      await Future<void>.delayed(tailWait);
+      if (!endCompleter.isCompleted) {
+        await endCompleter.future.timeout(tailWait, onTimeout: () {
+          _log.captureOutput(
+              '[GeminiLive] 等待最终转录超时: 已收消息=$receivedMessageCount, 已确认最终文本=$sawFinalInputAfterEnd');
+        });
+      }
       if (segmentError != null) throw segmentError!;
       finalizeCurrent();
+      _log.captureOutput(
+          '[GeminiLive] 分段最终文本条数=${utterances.length}, 已收消息=$receivedMessageCount');
       return utterances;
     } finally {
+      finalSettleTimer?.cancel();
       await sub.cancel();
       await socket.close();
     }
+  }
+
+  static String _describeMessage(Map<String, dynamic> msg) {
+    final parts = <String>[];
+    if (msg.containsKey('setupComplete')) parts.add('setupComplete');
+    if (msg.containsKey('error')) parts.add('error');
+    if (msg.containsKey('voiceActivity')) {
+      final voice = msg['voiceActivity'];
+      if (voice is Map<String, dynamic>) {
+        parts.add('voiceActivity:${voice['type'] ?? ''}@${voice['audioOffset'] ?? ''}');
+      } else {
+        parts.add('voiceActivity');
+      }
+    }
+    final sc = msg['serverContent'];
+    if (sc is Map<String, dynamic>) {
+      final fields = <String>[];
+      void addText(String key) {
+        final value = sc[key];
+        if (value is Map<String, dynamic>) {
+          final text = value['text']?.toString() ?? '';
+          if (text.isNotEmpty) fields.add('$key:len=${text.length}');
+        }
+      }
+      addText('interimInputTranscription');
+      addText('inputTranscription');
+      addText('outputTranscription');
+      if (sc['interimInputTranscription'] == null &&
+          sc['inputTranscription'] == null &&
+          sc['outputTranscription'] == null) {
+        fields.add('noTranscriptionField');
+      }
+      final modelTurn = sc['modelTurn'];
+      if (modelTurn is Map<String, dynamic> && modelTurn['parts'] is List) {
+        var len = 0;
+        var count = 0;
+        for (final part in modelTurn['parts'] as List) {
+          if (part is Map<String, dynamic>) {
+            final text = part['text']?.toString() ?? '';
+            if (text.isNotEmpty) {
+              len += text.length;
+              count++;
+            }
+          }
+        }
+        fields.add('modelTurnParts=$count:len=$len');
+      }
+      fields.add('turnComplete=${sc['turnComplete'] == true}');
+      fields.add('generationComplete=${sc['generationComplete'] == true}');
+      parts.add('serverContent(${fields.join(',')})');
+    }
+    if (parts.isEmpty) parts.add('keys=${msg.keys.join(',')}');
+    return parts.join(' ');
   }
 
   Future<GeminiLiveSocket> _connect(String apiKey) async {

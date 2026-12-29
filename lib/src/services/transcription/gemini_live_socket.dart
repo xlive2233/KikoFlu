@@ -15,6 +15,12 @@ abstract class GeminiLiveSocket {
 
   /// 关闭连接（幂等）。
   Future<void> close();
+
+  /// 连接关闭码（如 1007 表示协议帧无效），未知时为 null。
+  int? get closeCode => null;
+
+  /// 连接关闭原因。
+  String? get closeReason => null;
 }
 
 /// 连接工厂：测试可替换为 FakeSocket 工厂。
@@ -37,6 +43,12 @@ class _IoGeminiLiveSocket implements GeminiLiveSocket {
 
   @override
   Future<void> close() => _webSocket.close();
+
+  @override
+  int? get closeCode => _webSocket.closeCode;
+
+  @override
+  String? get closeReason => _webSocket.closeReason;
 }
 
 /// 生产实现：`dart:io` WebSocket，ping 间隔 15 秒；不新增 pubspec 依赖。

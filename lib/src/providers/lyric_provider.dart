@@ -43,7 +43,7 @@ class LyricState {
   final int translationTotal;
   final String? translatedSubtitlePath;
   final bool isAILyric; // 字幕来自服务器的 AI 生成歌词
-  final bool transcriptionOnly; // 听写+内置翻译字幕：不进入自动翻译、不参与配音朗读
+  final bool transcriptionOnly; // 听写+应用内翻译字幕：跳过自动翻译，但仍参与本地 TTS 配音
 
   LyricState({
     this.lyrics = const [],

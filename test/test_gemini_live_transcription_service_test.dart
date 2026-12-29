@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kikoeru_flutter/src/models/audio_track.dart';
 import 'package:kikoeru_flutter/src/models/lyric/parsers/lrc_lyric_parser.dart';
 import 'package:kikoeru_flutter/src/providers/transcription_subtitle_settings_provider.dart';
+import 'package:kikoeru_flutter/src/services/log_service.dart';
 import 'package:kikoeru_flutter/src/services/transcription/gemini_live_socket.dart';
 import 'package:kikoeru_flutter/src/services/transcription/index_translate_service.dart';
 import 'package:kikoeru_flutter/src/services/transcription/gemini_live_transcription_service.dart';
@@ -18,6 +19,10 @@ class FakeSocket implements GeminiLiveSocket {
   final StreamController<dynamic> _messages = StreamController<dynamic>.broadcast();
   final List<String> sent = <String>[];
   Uri? connectedUri;
+  @override
+  int? closeCode;
+  @override
+  String? closeReason;
 
   @override
   Stream<dynamic> get messages => _messages.stream;
@@ -31,6 +36,12 @@ class FakeSocket implements GeminiLiveSocket {
 
   @override
   Future<void> close() => _messages.close();
+
+  Future<void> closeFromServer(int code, String reason) {
+    closeCode = code;
+    closeReason = reason;
+    return _messages.close();
+  }
 }
 
 class FakeDecoder implements TrackAudioDecoder {
@@ -102,6 +113,7 @@ GeminiLiveTranscriptionService _service(
   FakeSocket socket,
   TrackAudioDecoder decoder, {
   SubtitleTextTranslator? translator,
+  Duration tailWait = const Duration(milliseconds: 50),
 }) {
   return GeminiLiveTranscriptionService(
     socketFactory: (uri) async {
@@ -112,7 +124,7 @@ GeminiLiveTranscriptionService _service(
     translator: translator ?? FakeTranslator(),
     segmentDuration: const Duration(milliseconds: 100),
     chunkInterval: Duration.zero,
-    tailWait: const Duration(milliseconds: 50),
+    tailWait: tailWait,
     setupTimeout: const Duration(seconds: 2),
   );
 }
@@ -185,6 +197,11 @@ void main() {
       isTrue,
     );
     expect(socket.sent.last, contains('audioStreamEnd'));
+    final endFrame = jsonDecode(socket.sent.last) as Map<String, dynamic>;
+    expect(
+      (endFrame['realtimeInput'] as Map<String, dynamic>)['audioStreamEnd'],
+      true,
+    );
     // Key 只能出现在连接 URI，不能进入任何发送帧。
     expect(
       socket.sent.every((f) => !f.contains('test-key-123')),
@@ -356,6 +373,126 @@ void main() {
           .having((e) => e.message, 'message', contains('HTTP 500'))),
     );
     expect(translator.calls.single, ['こんにちは']);
+  });
+
+  test('audioStreamEnd 后等待最终 inputTranscription 与 turnComplete，不依赖固定短等待', () async {
+    final socket = FakeSocket();
+    final decoder = FakeDecoder(_pcm, emptyAfterFirst: true);
+    final translator = FakeTranslator(mapping: {
+      '木村さんは私に写真を見せてくれました。': '木村先生给我看了照片。',
+    });
+    final service = _service(
+      socket,
+      decoder,
+      translator: translator,
+      tailWait: const Duration(seconds: 5),
+    );
+
+    final started = DateTime.now();
+    final resultFuture = service.generate(
+      track: _track(),
+      settings: _settings(model: 'gemini-transcribe-live-1'),
+      sourceHeaders: const {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    socket.emit(<String, dynamic>{'setupComplete': <String, dynamic>{}});
+    for (var i = 0; i < 100; i++) {
+      if (socket.sent.isNotEmpty && socket.sent.last.contains('audioStreamEnd')) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(socket.sent.last, contains('"audioStreamEnd":true'));
+    socket.emit(<String, dynamic>{
+      'serverContent': <String, dynamic>{
+        'interimInputTranscription': <String, dynamic>{'text': '木村さんは'},
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    socket.emit(<String, dynamic>{
+      'serverContent': <String, dynamic>{
+        'inputTranscription': <String, dynamic>{
+          'text': '木村さんは私に写真を見せてくれました。',
+        },
+      },
+    });
+    socket.emit(<String, dynamic>{
+      'serverContent': <String, dynamic>{'turnComplete': true},
+    });
+
+    final subtitle = await resultFuture;
+    final elapsed = DateTime.now().difference(started);
+    expect(subtitle, isNotNull);
+    expect(subtitle!.lines.single.text, '木村先生给我看了照片。');
+    expect(subtitle.content.contains('木村さん'), isFalse);
+    expect(elapsed, lessThan(const Duration(seconds: 2)));
+    final logs = LogService.instance.logs.map((e) => e.message).join('\n');
+    expect(logs, contains('recv serverContent'));
+    expect(logs, contains('interimInputTranscription:len='));
+    expect(logs, contains('inputTranscription:len='));
+    expect(logs, contains('已发送 audioStreamEnd=true'));
+    expect(logs, contains('最终文本条数=1'));
+  });
+
+  test('outputTranscription 与 modelTurn.parts.text 可作为无 inputTranscription 时的兜底', () async {
+    final socket = FakeSocket();
+    final decoder = FakeDecoder(_pcm, emptyAfterFirst: true);
+    final translator = FakeTranslator(mapping: {'Fallback final text': '兜底中文'});
+    final service = _service(socket, decoder, translator: translator);
+
+    final resultFuture = service.generate(
+      track: _track(),
+      settings: _settings(),
+      sourceHeaders: const {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    socket.emit(<String, dynamic>{'setupComplete': <String, dynamic>{}});
+    socket.emit(<String, dynamic>{
+      'serverContent': <String, dynamic>{
+        'outputTranscription': <String, dynamic>{'text': 'Fallback '},
+        'modelTurn': <String, dynamic>{
+          'parts': <Map<String, dynamic>>[
+            <String, dynamic>{'text': 'final text'},
+          ],
+        },
+        'turnComplete': true,
+      },
+    });
+
+    final subtitle = await resultFuture;
+    expect(subtitle, isNotNull);
+    expect(subtitle!.lines.single.text, '兜底中文');
+    expect(translator.calls.single, ['Fallback final text']);
+  });
+
+  test('onDone 关闭码 1007 及 reason 不被吞掉，明确报连接中断', () async {
+    final socket = FakeSocket();
+    final decoder = FakeDecoder(_pcm, emptyAfterFirst: true);
+    final service = _service(socket, decoder, tailWait: const Duration(seconds: 5));
+
+    final future = service.generate(
+      track: _track(),
+      settings: _settings(),
+      sourceHeaders: const {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    socket.emit(<String, dynamic>{'setupComplete': <String, dynamic>{}});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await socket.closeFromServer(
+      1007,
+      "Invalid value at 'realtime_input' (audio_stream_end)",
+    );
+
+    await expectLater(
+      future,
+      throwsA(isA<TranslationSubtitleException>()
+          .having((e) => e.reason, 'reason', '连接中断')
+          .having((e) => e.message, 'message', contains('1007'))
+          .having((e) => e.message, 'message', contains('audio_stream_end'))),
+    );
+    final logs = LogService.instance.logs.map((e) => e.message).join('\n');
+    expect(logs, contains('onDone code=1007'));
+    expect(logs, contains('audio_stream_end'));
   });
 
   test('发送帧不包含翻译或 TTS 字段（仅纯音频转录）', () async {

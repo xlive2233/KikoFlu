@@ -388,7 +388,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '直连 Gemini Live 听写原文，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕；不触发配音朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
+                        '直连 Gemini Live 听写原文，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ] else ...[
