@@ -306,7 +306,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                     ),
                     subtitle: const Text(
-                      '默认关闭。关闭时播放页不显示 AI 翻译入口，也不会发起任何 Gemini 或 Index 请求；已有手动字幕与本地 TTS 不受影响。',
+                      '默认关闭，开启后可手动生成 AI 中文字幕。',
                       style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                     value: transl.aiTranslationEnabled,
@@ -346,13 +346,8 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       },
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      transl.workflow.description,
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 12),
                     const Text(
-                      '不会随播放、切歌或无字幕自动触发，也不会自动调用 Gemini 或 Index 接口。只有播放页点击“AI 翻译字幕”按钮才会开始整批转录与翻译；处理期间所有重复点击和切歌都不会并发执行。',
+                      'Gemini 听写 + Index 翻译为中文 LRC。',
                       style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                     const SizedBox(height: 12),
@@ -413,7 +408,7 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '播放页手动点击“AI 翻译字幕”后，将整首音频上传到 Gemini 整批转录模型，随后在 App 内调用 B 站 Index-Translate 译为中文并按原话轮时间轴生成中文字幕。任务在后台继续运行，Android 会显示“AI 字幕处理中”前台通知（若系统询问通知权限请允许，便于查看进度和返回 App）；完成后通知自动移除。不会自动翻译。Gemini 只负责听写，不调用 Gemini 翻译或朗读；中文字幕仍会交给原有本地 TTS 配音流程朗读。只需 Google API Key，不经过自建服务；Key 只保存在本机，不写入日志或报告。',
+                        'Key 仅保存在本机。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ] else ...[
@@ -518,14 +513,14 @@ class _DubbingSettingsScreenState extends ConsumerState<DubbingSettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        '翻译由服务端完成，App 不配置翻译模型 Key；本机保存的地址与凭据不会写入日志。',
+                        '地址与凭据仅保存在本机。',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ],
                   ] else ...[
                     const SizedBox(height: 8),
                     const Text(
-                      'AI 翻译已关闭：播放页不会显示 AI 翻译入口，也不会发起 Gemini 或 Index 请求。已有手动字幕、字幕库和本地 TTS 保持原样。',
+                      'AI 翻译已关闭。',
                       style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                   ],
