@@ -25,6 +25,27 @@ void main() {
     expect(settings.canSubmit, isFalse);
   });
 
+  test('模型选项仅保留官方推荐的 gemini-transcribe-live-1', () async {
+    expect(kGoogleTranscriptionModels, ['gemini-transcribe-live-1']);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      TranscriptionSubtitleSettingsNotifier.preferenceKey,
+      jsonEncode(<String, dynamic>{
+        'enabled': true,
+        'source': 'googleLive',
+        'googleApiKey': 'secret-key',
+        'googleModel': 'gemini-3.5-transcribe-live',
+      }),
+    );
+    final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(notifier.state.googleModel, 'gemini-transcribe-live-1');
+    expect(notifier.state.canSubmit, isTrue);
+
+    await notifier.updateGoogle(googleModel: 'gemini-3.5-transcribe-live');
+    expect(notifier.state.canSubmit, isFalse);
+  });
+
   test('Google 来源按 Key 与模型校验，自建来源不受影响', () async {
     final prefs = await SharedPreferences.getInstance();
     final notifier = TranscriptionSubtitleSettingsNotifier(prefs: prefs);

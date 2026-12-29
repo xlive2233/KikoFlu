@@ -11,10 +11,11 @@ enum TranscriptionSubtitleSource {
   googleLive,
 }
 
-/// 允许选择的 Google Live 转录模型；默认第一个（新代际、上下文窗口更大）。
+/// 允许选择的 Google Live 转录模型。
+/// 官方当前推荐且免费层可用的模型为 gemini-transcribe-live-1；
+/// 上一代 gemini-3.5-transcribe-live 已按官方 pricing 建议不再提供，避免误选。
 const List<String> kGoogleTranscriptionModels = <String>[
   "gemini-transcribe-live-1",
-  "gemini-3.5-transcribe-live",
 ];
 
 const String _defaultGoogleModel = "gemini-transcribe-live-1";
