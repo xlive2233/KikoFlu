@@ -6,6 +6,11 @@ import "package:path_provider/path_provider.dart";
 
 /// 字幕库热修诊断日志。只保存脱敏后的异常摘要、应用内堆栈顶部帧和
 /// 少量计数，不保存字幕正文、ZIP 内容、Token、Cookie 或完整敏感路径。
+/// 允许异常向诊断日志提供与 Dart 类名解耦的稳定错误类型。
+abstract class StableSubtitleErrorType {
+  String get errorType;
+}
+
 class SubtitleLibraryErrorLogger {
   SubtitleLibraryErrorLogger._();
   static final SubtitleLibraryErrorLogger instance =
@@ -116,7 +121,14 @@ class SubtitleLibraryErrorLogger {
     Map<String, dynamic>? diagnostics,
   }) {
     final now = DateTime.now().toUtc().toIso8601String();
-    final type = error == null ? "UnknownError" : error.runtimeType.toString();
+    final String type;
+    if (error == null) {
+      type = 'UnknownError';
+    } else if (error is StableSubtitleErrorType) {
+      type = error.errorType;
+    } else {
+      type = error.runtimeType.toString();
+    }
     final message = sanitize(error?.toString() ?? "未知错误");
     final frames = topFrames(stack);
     final safeDiagnostics = sanitizeMap(diagnostics);

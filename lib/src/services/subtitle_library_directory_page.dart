@@ -1,3 +1,4 @@
+import 'subtitle_library_error_logger.dart';
 /// 大字幕库的当前目录分页结果。只包含当前页直接子项，不携带整棵树。
 class SubtitleLibraryDirectoryPage {
   const SubtitleLibraryDirectoryPage({
@@ -19,7 +20,7 @@ class SubtitleLibraryDirectoryPage {
 
 /// 大库保护/分页查询不可用时的稳定诊断异常。
 /// 日志和错误页必须使用该类型，不能把“用户主动停止整库整理”记录成 UnknownError。
-class SubtitleLibraryLargeLibraryProtection implements Exception {
+class SubtitleLibraryLargeLibraryProtection implements Exception, StableSubtitleErrorType {
   const SubtitleLibraryLargeLibraryProtection({
     this.rowCount,
     this.workCount,
@@ -41,6 +42,9 @@ class SubtitleLibraryLargeLibraryProtection implements Exception {
   final int? pageOffset;
   final int? pageSize;
   final Object? cause;
+
+  @override
+  String get errorType => 'LargeLibraryProtection';
 
   @override
   String toString() {

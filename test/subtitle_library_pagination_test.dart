@@ -274,7 +274,7 @@ void main() {
   });
 
   test('大库保护错误使用稳定 error_type 和明确中文文案', () {
-    final error = SubtitleLibraryLargeLibraryProtection(
+    const error = SubtitleLibraryLargeLibraryProtection(
       rowCount: 207133,
       workCount: 24560,
       databaseBytes: 100335616,
@@ -302,7 +302,8 @@ void main() {
       },
     );
 
-    expect(report, contains('error_type=SubtitleLibraryLargeLibraryProtection'));
+    expect(report, contains('error_type=LargeLibraryProtection'));
+    expect(report, isNot(contains('error_type=SubtitleLibraryLargeLibraryProtection')));
     expect(report, contains('记录数超过阈值，已停止一次性建树'));
     expect(report, contains('"db_rows":207133'));
     expect(report, contains('"db_works":24560'));
