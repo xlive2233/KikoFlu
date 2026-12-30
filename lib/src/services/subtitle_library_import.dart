@@ -26,10 +26,12 @@ class SubtitleLibraryImport {
   final Set<String> _importedWorks = <String>{};
   int get importedWorks => _importedWorks.length;
   int _nestedExpanded = 0;
+  int _displayedWorks = 0;
   int _lastProgressReported = 0;
   Timer? _progressTimer;
 
   static const Duration _progressInterval = Duration(milliseconds: 120);
+  static const int _progressStep = 1;
 
   final _directories = <String, String>{};
   final _used = <String>{};
@@ -81,6 +83,7 @@ class SubtitleLibraryImport {
       _finishProgress();
     } catch (_) {
       _stopProgressTimer();
+      _alignProgress();
       await batch.abort();
       rethrow;
     }
@@ -168,6 +171,7 @@ class SubtitleLibraryImport {
       _finishProgress();
     } catch (_) {
       _stopProgressTimer();
+      _alignProgress();
       await batch.abort();
       rethrow;
     }
@@ -200,6 +204,7 @@ class SubtitleLibraryImport {
       _finishProgress();
     } catch (_) {
       _stopProgressTimer();
+      _alignProgress();
       await batch.abort();
       rethrow;
     }
@@ -289,6 +294,7 @@ class SubtitleLibraryImport {
       _finishProgress();
     } catch (_) {
       _stopProgressTimer();
+      _alignProgress();
       await batch.abort();
       rethrow;
     }
@@ -416,15 +422,28 @@ class SubtitleLibraryImport {
 
   void _finishProgress() {
     _stopProgressTimer();
-    _reportProgress();
+    _alignProgress();
+  }
+
+  /// 导入线程只更新底层作品集合；展示计数由定时器逐 1 追赶，不在导入循环里
+  /// sleep、暂停或限制吞吐。结束、报错或取消时立即对齐最终值，避免 UI 残留。
+  void _alignProgress() {
+    if (onProgress == null) return;
+    _displayedWorks = _importedWorks.length;
+    if (_displayedWorks == _lastProgressReported) return;
+    _lastProgressReported = _displayedWorks;
+    onProgress!(_displayedWorks);
   }
 
   void _reportProgress() {
     if (onProgress == null) return;
-    final works = _importedWorks.length;
-    if (works == _lastProgressReported) return;
-    _lastProgressReported = works;
-    onProgress!(works);
+    final target = _importedWorks.length;
+    final gap = target - _displayedWorks;
+    if (gap <= 0) return;
+    _displayedWorks += gap <= _progressStep ? gap : _progressStep;
+    if (_displayedWorks == _lastProgressReported) return;
+    _lastProgressReported = _displayedWorks;
+    onProgress!(_displayedWorks);
   }
 
   void _addErrors(int count, String message) {

@@ -360,9 +360,12 @@ class SubtitleDirectoryPicker(
             var destination: File? = null
             try {
                 val canonicalDestination = File(destinationPath).canonicalFile
-                val allowedRoot = activity.filesDir.canonicalFile
-                if (!canonicalDestination.path.startsWith(allowedRoot.path + File.separator)) {
-                    throw IOException("Destination is outside the app files directory.")
+                // Flutter 的 app_flutter 私有目录与 filesDir 同级，同属应用私有 dataDir；
+                // canonicalFile 会解析符号链接，外部存储和 /sdcard 不在该根目录内。
+                val allowedRoot = activity.dataDir.canonicalFile
+                if (canonicalDestination != allowedRoot &&
+                    !canonicalDestination.path.startsWith(allowedRoot.path + File.separator)) {
+                    throw IOException("Destination is outside the app private data directory.")
                 }
                 val entries = loadManifestEntries(manifestPath)
                 val uri = entries[entry]
