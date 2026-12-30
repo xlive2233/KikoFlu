@@ -289,40 +289,67 @@ class SubtitleDatabase {
     );
   }
 
-  /// 批量写入字幕索引：单事务预编译 INSERT OR IGNORE，保持旧行元数据不变。
+  // 列顺序与 [SubtitleFileRecord.toMap] 保持一致，供批量 rawInsert 复用。
+  static const _insertColumns = [
+    'file_name',
+    'relative_path',
+    'category',
+    'work_id',
+    'file_size',
+    'modified_at',
+    'normalized_name',
+    'content',
+    'archive_key',
+    'archive_entry',
+    'archive_entry_index',
+    'archive_offset',
+    'archive_compressed_size',
+    'archive_uncompressed_size',
+    'archive_crc32',
+    'archive_method',
+  ];
+
+  static final String _insertPlaceholders = List<String>.filled(
+    _insertColumns.length,
+    '?',
+  ).join(', ');
+
+  static final String _insertIgnoreSql =
+      'INSERT OR IGNORE INTO subtitle_files '
+      '(${_insertColumns.join(', ')}) VALUES ($_insertPlaceholders)';
+
+  // 同名覆盖只更新导入内容相关列；id、显示名、分类、匹配名和创建时间保留。
+  static final String _upsertSql =
+      '''
+    INSERT INTO subtitle_files (${_insertColumns.join(', ')})
+    VALUES ($_insertPlaceholders)
+    ON CONFLICT(relative_path) DO UPDATE SET
+      file_size = excluded.file_size,
+      modified_at = excluded.modified_at,
+      content = excluded.content,
+      archive_key = excluded.archive_key,
+      archive_entry = excluded.archive_entry,
+      archive_entry_index = excluded.archive_entry_index,
+      archive_offset = excluded.archive_offset,
+      archive_compressed_size = excluded.archive_compressed_size,
+      archive_uncompressed_size = excluded.archive_uncompressed_size,
+      archive_crc32 = excluded.archive_crc32,
+      archive_method = excluded.archive_method
+  ''';
+
+  /// 批量写入字幕索引：整批一次事务提交。覆盖导入用单条 UPSERT，
+  /// 避免旧行每条先 UPDATE 再 INSERT IGNORE 的额外语句绑定。
   Future<void> insertFiles(List<SubtitleFileRecord> records) async {
     if (records.isEmpty) return;
     final db = await database;
-    await db.transaction((txn) async {
-      for (final record in records) {
-        if (record.updateExisting) {
-          final updated = await txn.update(
-            'subtitle_files',
-            {
-              'file_size': record.fileSize,
-              'modified_at': record.modifiedAt,
-              'content': record.content,
-              'archive_key': record.archiveKey,
-              'archive_entry': record.archiveEntry,
-              'archive_entry_index': record.archiveEntryIndex,
-              'archive_offset': record.archiveOffset,
-              'archive_compressed_size': record.archiveCompressedSize,
-              'archive_uncompressed_size': record.archiveUncompressedSize,
-              'archive_crc32': record.archiveCrc32,
-              'archive_method': record.archiveMethod,
-            },
-            where: 'relative_path = ?',
-            whereArgs: [record.relativePath],
-          );
-          if (updated > 0) continue;
-        }
-        await txn.insert(
-          'subtitle_files',
-          record.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-      }
-    });
+    final batch = db.batch();
+    for (final record in records) {
+      batch.rawInsert(
+        record.updateExisting ? _upsertSql : _insertIgnoreSql,
+        record.toMap().values.toList(growable: false),
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<Set<String>> getAllRelativePaths() async {
@@ -434,12 +461,15 @@ class SubtitleDatabase {
     }
   }
 
+  // 作品号正则复用静态实例，避免每条导入记录重复编译 RegExp。
+  static final RegExp _workIdPattern = RegExp(r'[RrBbVv][Jj]0*(\d+)');
+
   static int? workId(String relative) {
     final parts = relative.split('/');
     if (parts.length < 2) return null;
     final legacy = SubtitleLibraryRules.legacyWorkId(parts.first);
     if (legacy != null) return legacy;
-    final match = RegExp(r'[RrBbVv][Jj]0*(\d+)').firstMatch(parts[1]);
+    final match = _workIdPattern.firstMatch(parts[1]);
     return match == null ? null : int.tryParse(match.group(1)!);
   }
 

@@ -47,8 +47,13 @@ class SubtitleLibraryImport {
         ? SubtitleLibraryRules.parsedFolderName
         : SubtitleLibraryRules.unknownFolderName;
     if (start < 0) start = 0;
+    // 缓存键仍包含作品根之前的来源目录；增量拼前缀，避免每个文件都对
+    // 全部层级执行 take().join()。
+    var identity = components.sublist(0, start).join('/');
     for (var i = start; i < components.length; i++) {
-      final identity = components.take(i + 1).join('/');
+      identity = identity.isEmpty
+          ? components[i]
+          : '$identity/${components[i]}';
       final found = _directories[identity];
       if (found != null) {
         parent = found;
