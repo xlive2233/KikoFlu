@@ -59,6 +59,12 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   final Set<String> _selectedPaths = {}; // 选中的文件/文件夹路径
   StreamSubscription<void>? _cacheUpdateSubscription;
 
+  bool _importRunning = false;
+  bool _importPanelExpanded = true;
+  bool _importCancellationRequested = false;
+  SubtitleImportProgress? _importProgress;
+  SubtitleImportCancellationToken? _importCancellationToken;
+
   // 搜索相关
   bool _isSearching = false;
   final TextEditingController _searchController = TextEditingController();
@@ -423,31 +429,91 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   }
 
   Future<void> _importFolder() async {
-    // 显示动态进度对话框
-    final updateProgress = _showProgressDialog(S.of(context).preparingImport);
+    if (_importRunning) {
+      setState(() => _importPanelExpanded = true);
+      return;
+    }
+    await _runLibraryImport((onProgress, token) {
+      return SubtitleLibraryService.importFolder(
+        onProgressDetails: onProgress,
+        cancellationToken: token,
+        selectLegacyEncoding: _selectLegacyEncoding,
+      );
+    });
+  }
 
-    final result = await SubtitleLibraryService.importFolder(
-      onProgress: updateProgress,
-      selectLegacyEncoding: _selectLegacyEncoding,
-    );
+  Future<void> _importArchive() async {
+    if (_importRunning) {
+      setState(() => _importPanelExpanded = true);
+      return;
+    }
+    await _runLibraryImport((onProgress, token) {
+      return SubtitleLibraryService.importArchive(
+        onProgressDetails: onProgress,
+        cancellationToken: token,
+        selectLegacyEncoding: _selectLegacyEncoding,
+      );
+    });
+  }
 
+  Future<void> _runLibraryImport(
+    Future<ImportResult> Function(
+      void Function(SubtitleImportProgress progress) onProgress,
+      SubtitleImportCancellationToken token,
+    )
+    task,
+  ) async {
+    final token = SubtitleImportCancellationToken();
+    if (!mounted) return;
+    setState(() {
+      _importRunning = true;
+      _importPanelExpanded = true;
+      _importCancellationRequested = false;
+      _importProgress = null;
+      _importCancellationToken = token;
+    });
+
+    ImportResult? result;
+    try {
+      result = await task((progress) {
+        if (!mounted) return;
+        setState(() => _importProgress = progress);
+      }, token);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importRunning = false;
+          _importCancellationRequested = false;
+          _importCancellationToken = null;
+        });
+      }
+    }
+    if (!mounted) return;
+    final outcome = result;
+
+    // 导入期间卡片已经增量展示入库数；结束后仍重建文件树和底部统计。
+    await _loadFiles();
     if (!mounted) return;
 
-    // 关闭加载对话框
-    Navigator.of(context).pop();
-    if (result.status == SubtitleImportStatus.cancelled) return;
+    final progress = _importProgress;
+    if (outcome.status == SubtitleImportStatus.cancelled) {
+      if (progress != null &&
+          (progress.files > 0 || progress.persistedFiles > 0)) {
+        SnackBarUtil.showWarning(
+          context,
+          S.of(context).subtitleImportCancelled,
+        );
+      }
+      return;
+    }
 
-    if (result.success) {
-      // 先刷新界面
-      await _loadFiles();
-
-      // 等待界面更新完成后再显示提示
+    if (outcome.success) {
       if (mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
             SnackBarUtil.showSuccess(
               context,
-              subtitleImportMessage(S.of(context), result),
+              subtitleImportMessage(S.of(context), outcome),
             );
           }
         });
@@ -456,50 +522,148 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       if (mounted) {
         SnackBarUtil.showError(
           context,
-          subtitleImportMessage(S.of(context), result),
+          subtitleImportMessage(S.of(context), outcome),
         );
       }
     }
   }
 
-  Future<void> _importArchive() async {
-    // 显示动态进度对话框
-    final updateProgress = _showProgressDialog(S.of(context).preparingExtract);
+  void _requestCancelImport() {
+    final token = _importCancellationToken;
+    if (token == null || _importCancellationRequested) return;
+    token.cancel();
+    setState(() => _importCancellationRequested = true);
+  }
 
-    final result = await SubtitleLibraryService.importArchive(
-      onProgress: updateProgress,
-      selectLegacyEncoding: _selectLegacyEncoding,
-    );
-
-    if (!mounted) return;
-
-    // 关闭加载对话框
-    Navigator.of(context).pop();
-    if (result.status == SubtitleImportStatus.cancelled) return;
-
-    if (result.success) {
-      // 先刷新界面
-      await _loadFiles();
-
-      // 等待界面更新完成后再显示提示
-      if (mounted) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            SnackBarUtil.showSuccess(
-              context,
-              subtitleImportMessage(S.of(context), result),
-            );
-          }
-        });
-      }
-    } else {
-      if (mounted) {
-        SnackBarUtil.showError(
-          context,
-          subtitleImportMessage(S.of(context), result),
-        );
-      }
+  String _formatImportBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
     }
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+  }
+
+  Widget _buildImportStatusCard() {
+    final progress = _importProgress;
+    final stopping = _importCancellationRequested;
+    final theme = Theme.of(context);
+    final scannedText = progress == null
+        ? S.of(context).subtitleImportPreparing
+        : S
+              .of(context)
+              .subtitleImportScanned(
+                progress.files,
+                _formatImportBytes(progress.bytes),
+              );
+    final persistedText = progress == null
+        ? ''
+        : S
+              .of(context)
+              .subtitleImportPersisted(
+                progress.persistedFiles,
+                _formatImportBytes(progress.persistedBytes),
+              );
+    final worksText = progress == null
+        ? ''
+        : S.of(context).subtitleImportWorks(progress.works);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _importPanelExpanded
+              ? null
+              : () => setState(() => _importPanelExpanded = true),
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+            child: _importPanelExpanded
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              stopping
+                                  ? S.of(context).subtitleImportStopping
+                                  : S.of(context).subtitleImportRunning,
+                              style: theme.textTheme.titleSmall,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: S.of(context).subtitleImportMinimize,
+                            onPressed: () =>
+                                setState(() => _importPanelExpanded = false),
+                            icon: const Icon(Icons.keyboard_arrow_down),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          if (worksText.isNotEmpty) worksText,
+                          scannedText,
+                        ].join('　'),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      if (persistedText.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          persistedText,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      const LinearProgressIndicator(minHeight: 3),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: stopping ? null : _requestCancelImport,
+                          child: Text(S.of(context).subtitleImportCancel),
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          progress == null
+                              ? S.of(context).subtitleImportRunning
+                              : '${S.of(context).subtitleImportWorks(progress.works)} · '
+                                    '${S.of(context).subtitleImportScanned(progress.files, _formatImportBytes(progress.bytes))}',
+                          style: theme.textTheme.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const Icon(Icons.expand_less, size: 20),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<SubtitleZipLegacyEncoding?> _selectLegacyEncoding() async {
@@ -536,39 +700,6 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
         },
       ),
     );
-  }
-
-  void Function(int)? _showProgressDialog(String initialMessage) {
-    final ValueNotifier<String> progressNotifier = ValueNotifier(
-      initialMessage,
-    );
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: ValueListenableBuilder<String>(
-            valueListenable: progressNotifier,
-            builder: (context, message, child) => Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: 16),
-                Text(message, textAlign: TextAlign.center),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-
-    return (int count) {
-      if (mounted) {
-        progressNotifier.value = S.of(context).subtitleImportProgress(count);
-      }
-    };
   }
 
   void Function(int completed, int total) _showExportProgressDialog(
@@ -971,7 +1102,13 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       },
       child: Scaffold(
         floatingActionButton: FloatingActionButton(
-          onPressed: _showImportOptions,
+          onPressed: () {
+            if (_importRunning) {
+              setState(() => _importPanelExpanded = true);
+            } else {
+              _showImportOptions();
+            }
+          },
           tooltip: S.of(context).importSubtitle,
           child: const Icon(Icons.add),
         ),
@@ -1043,7 +1180,14 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                   ],
                 ),
               ),
-            if (_rootPath != null && _currentPath == _rootPath)
+            if (_importRunning)
+              Positioned(
+                left: 16,
+                right: 88,
+                bottom: MediaQuery.paddingOf(context).bottom + 12,
+                child: _buildImportStatusCard(),
+              )
+            else if (_rootPath != null && _currentPath == _rootPath)
               Positioned(
                 left: 16,
                 bottom: MediaQuery.paddingOf(context).bottom + 12,

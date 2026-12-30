@@ -11,6 +11,11 @@ import 'subtitle_database.dart';
 import 'subtitle_library_access.dart';
 import 'subtitle_library_export.dart';
 import 'subtitle_library_import.dart';
+export 'subtitle_library_import.dart'
+    show
+        SubtitleImportCancellationToken,
+        SubtitleImportCancelledException,
+        SubtitleImportProgress;
 import 'subtitle_library_rules.dart';
 import 'subtitle_library_storage.dart';
 import 'subtitle_matching.dart';
@@ -460,6 +465,8 @@ class SubtitleLibraryService {
 
   static Future<ImportResult> importFolder({
     void Function(int)? onProgress,
+    void Function(SubtitleImportProgress)? onProgressDetails,
+    SubtitleImportCancellationToken? cancellationToken,
     Future<SubtitleZipLegacyEncoding?> Function()? selectLegacyEncoding,
   }) async {
     AndroidSubtitleDirectorySelection? android;
@@ -502,7 +509,12 @@ class SubtitleLibraryService {
               status: SubtitleImportStatus.invalidSource,
             );
           }
-          final importer = SubtitleLibraryImport(s, onProgress: onProgress);
+          final importer = SubtitleLibraryImport(
+            s,
+            onProgress: onProgress,
+            onProgressDetails: onProgressDetails,
+            cancellationToken: cancellationToken,
+          );
           await importer.safManifest(
             sourcePath,
             android?.archiveName ?? '',
@@ -522,7 +534,12 @@ class SubtitleLibraryService {
               status: SubtitleImportStatus.invalidSource,
             );
           }
-          final importer = SubtitleLibraryImport(s, onProgress: onProgress);
+          final importer = SubtitleLibraryImport(
+            s,
+            onProgress: onProgress,
+            onProgressDetails: onProgressDetails,
+            cancellationToken: cancellationToken,
+          );
           await importer.zipFile(
             sourcePath,
             android?.archiveName ?? p.basenameWithoutExtension(sourcePath),
@@ -541,7 +558,12 @@ class SubtitleLibraryService {
             p.isWithin(root, source)) {
           return const ImportResult(status: SubtitleImportStatus.invalidSource);
         }
-        final importer = SubtitleLibraryImport(s, onProgress: onProgress);
+        final importer = SubtitleLibraryImport(
+          s,
+          onProgress: onProgress,
+          onProgressDetails: onProgressDetails,
+          cancellationToken: cancellationToken,
+        );
         await importer.folder(s.fs.directory(sourcePath), legacy: legacy);
         _cacheUpdateController.add(null);
         return _result(
@@ -550,6 +572,8 @@ class SubtitleLibraryService {
           works: importer.importedWorks,
         );
       });
+    } on SubtitleImportCancelledException {
+      return const ImportResult(status: SubtitleImportStatus.cancelled);
     } catch (e) {
       return _failure(e);
     } finally {
@@ -559,6 +583,8 @@ class SubtitleLibraryService {
 
   static Future<ImportResult> importArchive({
     void Function(int)? onProgress,
+    void Function(SubtitleImportProgress)? onProgressDetails,
+    SubtitleImportCancellationToken? cancellationToken,
     Future<SubtitleZipLegacyEncoding?> Function()? selectLegacyEncoding,
   }) async {
     try {
@@ -595,7 +621,12 @@ class SubtitleLibraryService {
             adoptSource = false;
           }
         }
-        final importer = SubtitleLibraryImport(s, onProgress: onProgress);
+        final importer = SubtitleLibraryImport(
+          s,
+          onProgress: onProgress,
+          onProgressDetails: onProgressDetails,
+          cancellationToken: cancellationToken,
+        );
         await importer.zipFile(
           path,
           p.basenameWithoutExtension(path),
@@ -609,6 +640,8 @@ class SubtitleLibraryService {
           works: importer.importedWorks,
         );
       });
+    } on SubtitleImportCancelledException {
+      return const ImportResult(status: SubtitleImportStatus.cancelled);
     } catch (e) {
       return _failure(e);
     }

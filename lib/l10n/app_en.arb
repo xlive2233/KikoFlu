@@ -38,6 +38,42 @@
       }
     }
   },
+  "subtitleImportRunning": "Importing subtitles…",
+  "subtitleImportStopping": "Stopping import…",
+  "subtitleImportPreparing": "Preparing to read the source…",
+  "subtitleImportWorks": "{works} works identified",
+  "@subtitleImportWorks": {
+    "placeholders": {
+      "works": {
+        "type": "int"
+      }
+    }
+  },
+  "subtitleImportScanned": "Scanned {files} files ({bytes})",
+  "@subtitleImportScanned": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "bytes": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleImportPersisted": "Saved {files} files ({bytes})",
+  "@subtitleImportPersisted": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "bytes": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleImportMinimize": "Minimize",
+  "subtitleImportCancel": "Cancel import",
+  "subtitleImportCancelled": "Import cancelled. Saved subtitles were retained.",
   "subtitleImportNoFiles": "No supported subtitle files were found.",
   "subtitleImportFailed": "Import could not finish. Source files and existing subtitles were kept. See the app log for details, then try again.",
   "subtitleImportChooseExternal": "Choose a source folder outside the subtitle library that does not contain the library.",

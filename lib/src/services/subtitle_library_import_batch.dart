@@ -28,6 +28,9 @@ class SubtitleLibraryImportBatch {
     required this.lazyStore,
     this.log,
     this.chunkSize = 2048,
+    this.softChunkSize = 256,
+    this.softPendingBytes = 1024 * 1024,
+    this.flushInterval = const Duration(milliseconds: 500),
   });
 
   final String rootPath;
@@ -36,6 +39,9 @@ class SubtitleLibraryImportBatch {
   final SubtitleLibraryLazyStore lazyStore;
   final void Function(String)? log;
   final int chunkSize;
+  final int softChunkSize;
+  final int softPendingBytes;
+  final Duration flushInterval;
 
   late final SubtitleStoragePathPolicy policy = database.policy;
   final Set<String> _dbPaths = <String>{};
@@ -43,6 +49,9 @@ class SubtitleLibraryImportBatch {
   final Map<String, _DirectoryState> _states = <String, _DirectoryState>{};
   final List<SubtitleFileRecord> _records = <SubtitleFileRecord>[];
   int _pendingBytes = 0;
+  int flushedFiles = 0;
+  int flushedBytes = 0;
+  DateTime _lastFlushAt = DateTime.now();
   bool _started = false;
   bool _finished = false;
 
@@ -292,12 +301,29 @@ class SubtitleLibraryImportBatch {
     }
   }
 
+  /// 作品边界调用：小样本也按时间/软阈值增量落库，避免整个目录导入期间
+  /// 数据库和底部统计一直为 0。硬阈值仍由 [_queue] 立即提交。
+  Future<void> maybeFlush({bool force = false}) async {
+    if (_records.isEmpty) return;
+    final elapsed = DateTime.now().difference(_lastFlushAt);
+    if (force ||
+        _records.length >= softChunkSize ||
+        _pendingBytes >= softPendingBytes ||
+        elapsed >= flushInterval) {
+      await _flush();
+    }
+  }
+
   Future<void> _flush() async {
     if (_records.isEmpty) return;
     final records = List<SubtitleFileRecord>.of(_records);
+    final bytes = records.fold<int>(0, (sum, record) => sum + record.fileSize);
     _records.clear();
     _pendingBytes = 0;
+    _lastFlushAt = DateTime.now();
     await database.insertFiles(records);
+    flushedFiles += records.length;
+    flushedBytes += bytes;
   }
 
   Future<String> addBytes(

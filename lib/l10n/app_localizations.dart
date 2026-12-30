@@ -150,6 +150,60 @@ abstract class S {
   /// **'Imported {works} works ({files} subtitle files); failed: {failed}. Source files were kept. See the app log for details.'**
   String subtitleImportPartial(int works, int files, int failed);
 
+  /// No description provided for @subtitleImportRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Importing subtitles…'**
+  String get subtitleImportRunning;
+
+  /// No description provided for @subtitleImportStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping import…'**
+  String get subtitleImportStopping;
+
+  /// No description provided for @subtitleImportPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing to read the source…'**
+  String get subtitleImportPreparing;
+
+  /// No description provided for @subtitleImportWorks.
+  ///
+  /// In en, this message translates to:
+  /// **'{works} works identified'**
+  String subtitleImportWorks(int works);
+
+  /// No description provided for @subtitleImportScanned.
+  ///
+  /// In en, this message translates to:
+  /// **'Scanned {files} files ({bytes})'**
+  String subtitleImportScanned(int files, String bytes);
+
+  /// No description provided for @subtitleImportPersisted.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved {files} files ({bytes})'**
+  String subtitleImportPersisted(int files, String bytes);
+
+  /// No description provided for @subtitleImportMinimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get subtitleImportMinimize;
+
+  /// No description provided for @subtitleImportCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel import'**
+  String get subtitleImportCancel;
+
+  /// No description provided for @subtitleImportCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Import cancelled. Saved subtitles were retained.'**
+  String get subtitleImportCancelled;
+
   /// No description provided for @subtitleImportNoFiles.
   ///
   /// In en, this message translates to:

@@ -133,6 +133,72 @@ void main() {
   );
 
   test(
+    'standalone picked ZIP indexes entries with archive-derived work folder',
+    () async {
+      const sourcePath = '/external/RJ123460-pack.zip';
+      await writeSource(
+        sourcePath,
+        zipBytes({'a.lrc': utf8.encode('[00:01]standalone zip')}),
+      );
+
+      final progress = <int>[];
+      final importer = SubtitleLibraryImport(storage, onProgress: progress.add);
+      await storage.access(() => importer.zipFile(sourcePath, 'RJ123460'));
+
+      expect(importer.errors, 0);
+      expect(importer.imported, 1);
+      expect(importer.importedWorks, 1);
+      expect(progress.last, 1);
+      final rows = await library.getAllFiles();
+      expect(rows.single['relative_path'], '已解析/RJ123460/a.lrc');
+      expect(rows.single['has_lazy'], 1);
+      expect(
+        utf8.decode(await storage.readBytes('$root/已解析/RJ123460/a.lrc')),
+        '[00:01]standalone zip',
+      );
+      expect(await fs.file(sourcePath).exists(), isTrue);
+      expect(await fs.file('$root/已解析/RJ123460/a.lrc').exists(), isFalse);
+    },
+  );
+
+  test(
+    'cancelled import stops before reading entries and keeps prior batch state',
+    () async {
+      final source = fs.directory('/external/RJ123461');
+      await writeSource('${source.path}/a.lrc', utf8.encode('cancelled'));
+      final token = SubtitleImportCancellationToken()..cancel();
+      final importer = SubtitleLibraryImport(storage, cancellationToken: token);
+
+      await expectLater(
+        storage.access(() => importer.folder(source)),
+        throwsA(isA<SubtitleImportCancelledException>()),
+      );
+      expect(importer.imported, 0);
+      expect(await library.getAllFiles(), isEmpty);
+    },
+  );
+
+  test('import reports flushed file count before final batch finish', () async {
+    final source = fs.directory('/external/RJ123462');
+    await writeSource('${source.path}/a.lrc', utf8.encode('persisted'));
+    final details = <SubtitleImportProgress>[];
+    final importer = SubtitleLibraryImport(
+      storage,
+      onProgressDetails: details.add,
+      flushInterval: Duration.zero,
+    );
+
+    await storage.access(() => importer.folder(source));
+
+    expect(details, isNotEmpty);
+    expect(details.first.files, 1);
+    expect(details.first.bytes, utf8.encode('persisted').length);
+    expect(details.first.persistedFiles, 1);
+    expect(details.first.persistedBytes, utf8.encode('persisted').length);
+    expect(details.last.persistedFiles, 1);
+  });
+
+  test(
     'import overwrites same work/name file while preserving index and AI playback',
     () async {
       await writeSource(

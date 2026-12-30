@@ -40,6 +40,39 @@ class SZh extends S {
   }
 
   @override
+  String get subtitleImportRunning => '正在导入字幕…';
+
+  @override
+  String get subtitleImportStopping => '正在停止导入…';
+
+  @override
+  String get subtitleImportPreparing => '正在准备读取来源…';
+
+  @override
+  String subtitleImportWorks(int works) {
+    return '已识别 $works 部作品';
+  }
+
+  @override
+  String subtitleImportScanned(int files, String bytes) {
+    return '已扫描 $files 个文件（$bytes）';
+  }
+
+  @override
+  String subtitleImportPersisted(int files, String bytes) {
+    return '已入库 $files 个文件（$bytes）';
+  }
+
+  @override
+  String get subtitleImportMinimize => '最小化';
+
+  @override
+  String get subtitleImportCancel => '取消导入';
+
+  @override
+  String get subtitleImportCancelled => '导入已取消，已入库的字幕已保留。';
+
+  @override
   String get subtitleImportNoFiles => '未找到支持的字幕文件。';
 
   @override

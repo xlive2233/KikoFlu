@@ -98,13 +98,16 @@ class SubtitleLibraryStorage {
     });
   }
 
-  Future<SubtitleLibraryImportBatch> beginImportBatch() async {
+  Future<SubtitleLibraryImportBatch> beginImportBatch({
+    Duration flushInterval = const Duration(milliseconds: 500),
+  }) async {
     final batch = SubtitleLibraryImportBatch(
       rootPath: rootPath,
       database: database,
       fs: fs,
       lazyStore: lazyStore,
       log: log,
+      flushInterval: flushInterval,
     );
     await batch.begin();
     return batch;

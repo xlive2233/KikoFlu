@@ -40,6 +40,40 @@ class SJa extends S {
   }
 
   @override
+  String get subtitleImportRunning => 'Importing subtitles…';
+
+  @override
+  String get subtitleImportStopping => 'Stopping import…';
+
+  @override
+  String get subtitleImportPreparing => 'Preparing to read the source…';
+
+  @override
+  String subtitleImportWorks(int works) {
+    return '$works works identified';
+  }
+
+  @override
+  String subtitleImportScanned(int files, String bytes) {
+    return 'Scanned $files files ($bytes)';
+  }
+
+  @override
+  String subtitleImportPersisted(int files, String bytes) {
+    return 'Saved $files files ($bytes)';
+  }
+
+  @override
+  String get subtitleImportMinimize => 'Minimize';
+
+  @override
+  String get subtitleImportCancel => 'Cancel import';
+
+  @override
+  String get subtitleImportCancelled =>
+      'Import cancelled. Saved subtitles were retained.';
+
+  @override
   String get subtitleImportNoFiles => '対応する字幕ファイルが見つかりませんでした。';
 
   @override

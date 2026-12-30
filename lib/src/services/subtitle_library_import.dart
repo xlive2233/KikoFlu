@@ -15,13 +15,68 @@ import 'subtitle_library_storage.dart';
 import 'subtitle_storage_path_policy.dart';
 import 'subtitle_zip_names.dart';
 
+/// 导入过程中的轻量进度快照。作品数来自去重集合，文件/字节数来自已入队
+/// 或已提交的导入记录，不依赖最终文件树重建。
+class SubtitleImportProgress {
+  const SubtitleImportProgress({
+    this.works = 0,
+    this.files = 0,
+    this.persistedFiles = 0,
+    this.bytes = 0,
+    this.persistedBytes = 0,
+    this.errors = 0,
+  });
+
+  final int works;
+  final int files;
+  final int persistedFiles;
+  final int bytes;
+  final int persistedBytes;
+  final int errors;
+}
+
+/// 协作式取消令牌。文件读取、SAF 复制和 ZIP 解析本身不可强杀，只在条目
+/// 边界与异步等待后检查；已提交批次保留，未提交批次丢弃。
+class SubtitleImportCancellationToken {
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    _cancelled = true;
+  }
+
+  void throwIfCancelled() {
+    if (_cancelled) throw const SubtitleImportCancelledException();
+  }
+}
+
+class SubtitleImportCancelledException implements Exception {
+  const SubtitleImportCancelledException();
+
+  @override
+  String toString() => '字幕导入已取消';
+}
+
 /// Scoped to one import. A second raw spelling in the same input gets a
 /// distinct directory even if the platform normally folds the two names.
 class SubtitleLibraryImport {
-  SubtitleLibraryImport(this.storage, {this.onProgress});
+  SubtitleLibraryImport(
+    this.storage, {
+    this.onProgress,
+    this.onProgressDetails,
+    this.cancellationToken,
+    this.flushInterval = const Duration(milliseconds: 500),
+  });
   final SubtitleLibraryStorage storage;
   final void Function(int)? onProgress;
+  final void Function(SubtitleImportProgress)? onProgressDetails;
+  final SubtitleImportCancellationToken? cancellationToken;
+  final Duration flushInterval;
   int imported = 0;
+  int importedBytes = 0;
+  int persistedFiles = 0;
+  int persistedBytes = 0;
   int errors = 0;
   final Set<String> _importedWorks = <String>{};
   int get importedWorks => _importedWorks.length;
@@ -80,12 +135,12 @@ class SubtitleLibraryImport {
     Directory source, {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
   }) async {
-    final batch = await storage.beginImportBatch();
+    final batch = await storage.beginImportBatch(flushInterval: flushInterval);
     _startProgressTimer();
     try {
       await _folder(source, batch, legacy);
       await batch.finish();
-      _finishProgress();
+      _finishProgress(batch);
     } catch (_) {
       _stopProgressTimer();
       _alignProgress();
@@ -103,6 +158,7 @@ class SubtitleLibraryImport {
       recursive: true,
       followLinks: false,
     )) {
+      cancellationToken?.throwIfCancelled();
       if (entry is! File) continue;
       final lower = entry.path.toLowerCase();
       if (lower.endsWith('.zip')) {
@@ -112,6 +168,7 @@ class SubtitleLibraryImport {
           );
           final prefix = parts.sublist(0, parts.length - 1);
           final archiveKey = await batch.storeArchiveFile(entry);
+          cancellationToken?.throwIfCancelled();
           await _importArchiveKey(
             archiveKey,
             p.basenameWithoutExtension(entry.path),
@@ -132,6 +189,7 @@ class SubtitleLibraryImport {
           throw const FormatException('单个字幕超过 64 MiB');
         }
         final bytes = await entry.readAsBytes();
+        cancellationToken?.throwIfCancelled();
         final parts = storage.fs.path.split(
           storage.fs.path.relative(entry.path, from: source.parent.path),
         );
@@ -144,7 +202,7 @@ class SubtitleLibraryImport {
           storage.fs.path.basename(entry.path),
           bytes,
         );
-        _progress(parent);
+        await _noteImported(parent, batch, bytes.length);
       } catch (e) {
         _error(e);
       }
@@ -159,7 +217,7 @@ class SubtitleLibraryImport {
     int depth = 0,
     List<String> prefix = const [],
   }) async {
-    final batch = await storage.beginImportBatch();
+    final batch = await storage.beginImportBatch(flushInterval: flushInterval);
     _startProgressTimer();
     try {
       final bytes = input.toUint8List();
@@ -173,7 +231,7 @@ class SubtitleLibraryImport {
         prefix: prefix,
       );
       await batch.finish();
-      _finishProgress();
+      _finishProgress(batch);
     } catch (_) {
       _stopProgressTimer();
       _alignProgress();
@@ -191,12 +249,14 @@ class SubtitleLibraryImport {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
     bool adoptSource = false,
   }) async {
-    final batch = await storage.beginImportBatch();
+    final batch = await storage.beginImportBatch(flushInterval: flushInterval);
     _startProgressTimer();
     try {
+      cancellationToken?.throwIfCancelled();
       final archiveKey = adoptSource
           ? await batch.adoptArchiveFile(storage.fs.file(path))
           : await batch.storeArchiveFile(storage.fs.file(path));
+      cancellationToken?.throwIfCancelled();
       await _importArchiveKey(
         archiveKey,
         archiveName,
@@ -206,7 +266,7 @@ class SubtitleLibraryImport {
         prefix: const [],
       );
       await batch.finish();
-      _finishProgress();
+      _finishProgress(batch);
     } catch (_) {
       _stopProgressTimer();
       _alignProgress();
@@ -222,13 +282,14 @@ class SubtitleLibraryImport {
     String archiveName, {
     int errorCount = 0,
   }) async {
-    final batch = await storage.beginImportBatch();
+    final batch = await storage.beginImportBatch(flushInterval: flushInterval);
     _startProgressTimer();
     try {
       final manifestBytes = await storage.fs.file(manifestPath).readAsBytes();
       final manifest = await Isolate.run(
         () => _decodeSafManifest(manifestBytes),
       );
+      cancellationToken?.throwIfCancelled();
       if (manifest['version'] != 1) {
         throw const FormatException('SAF 字幕索引版本不支持');
       }
@@ -244,6 +305,7 @@ class SubtitleLibraryImport {
       var ordinal = 0;
       for (final rawEntry in entries) {
         ordinal++;
+        cancellationToken?.throwIfCancelled();
         try {
           if (rawEntry is! Map) throw const FormatException('条目不完整');
           final rawPath = rawEntry['path'];
@@ -263,6 +325,7 @@ class SubtitleLibraryImport {
               manifestPath: manifestPath,
               entryPath: rawPath,
             );
+            cancellationToken?.throwIfCancelled();
             await _importArchiveKey(
               zipKey,
               parts.last.substring(0, parts.last.length - 4),
@@ -290,13 +353,13 @@ class SubtitleLibraryImport {
             entryIndex: ordinal,
             modifiedAt: modifiedAt,
           );
-          _progress(parent);
+          await _noteImported(parent, batch, size);
         } catch (e) {
           _error(e);
         }
       }
       await batch.finish();
-      _finishProgress();
+      _finishProgress(batch);
     } catch (_) {
       _stopProgressTimer();
       _alignProgress();
@@ -330,6 +393,7 @@ class SubtitleLibraryImport {
       _addErrors(directory.errors, 'ZIP 包含无效或超限条目，已跳过');
     }
     for (final entry in directory.entries) {
+      cancellationToken?.throwIfCancelled();
       try {
         final name = entry.name;
         final parts = SubtitleStoragePathPolicy.splitRelative(name);
@@ -347,6 +411,7 @@ class SubtitleLibraryImport {
             throw const FormatException('嵌套 ZIP 超过 6 层，原压缩包已保留');
           }
           final bytes = await _readEntryBytes(archiveKey, archivePath, entry);
+          cancellationToken?.throwIfCancelled();
           _nestedExpanded += bytes.length;
           if (_nestedExpanded > 1024 * 1024 * 1024) {
             throw const FormatException('嵌套 ZIP 展开超过 1 GiB');
@@ -368,7 +433,7 @@ class SubtitleLibraryImport {
             archiveKey: archiveKey,
             zipEntry: entry,
           );
-          _progress(parent);
+          await _noteImported(parent, batch, entry.uncompressedSize);
         }
       } catch (e) {
         _error(e);
@@ -403,17 +468,45 @@ class SubtitleLibraryImport {
   bool _isSubtitle(String path) =>
       SubtitleLibraryRules.extensions.contains(p.extension(path).toLowerCase());
 
-  void _progress(String parent) {
+  Future<void> _noteImported(
+    String parent,
+    SubtitleLibraryImportBatch batch,
+    int bytes,
+  ) async {
+    _progress(parent, bytes);
+    // 作品边界是天然的分段 yield 点；达到时间/体积/条数阈值时提前提交，
+    // 让真机上的 SAF 读取、SQLite 写入和 UI 统计都不必等整个导入结束。
+    await batch.maybeFlush();
+    persistedFiles = batch.flushedFiles;
+    persistedBytes = batch.flushedBytes;
+    _emitProgress();
+  }
+
+  void _progress(String parent, int bytes) {
     imported++;
+    importedBytes += bytes;
     // 作品根目录统一由 _directory() 生成（已解析/RJxxxxxx 或顶层作品文件夹）。
     final parts = parent.split('/');
     final workKey = parts.length >= 2 ? '${parts[0]}/${parts[1]}' : parent;
     _importedWorks.add(workKey);
   }
 
+  void _emitProgress() {
+    onProgressDetails?.call(
+      SubtitleImportProgress(
+        works: _importedWorks.length,
+        files: imported,
+        persistedFiles: persistedFiles,
+        bytes: importedBytes,
+        persistedBytes: persistedBytes,
+        errors: errors,
+      ),
+    );
+  }
+
   void _startProgressTimer() {
     _stopProgressTimer();
-    if (onProgress == null) return;
+    if (onProgress == null && onProgressDetails == null) return;
     _progressTimer = Timer.periodic(
       _progressInterval,
       (_) => _reportProgress(),
@@ -425,7 +518,11 @@ class SubtitleLibraryImport {
     _progressTimer = null;
   }
 
-  void _finishProgress() {
+  void _finishProgress([SubtitleLibraryImportBatch? batch]) {
+    if (batch != null) {
+      persistedFiles = batch.flushedFiles;
+      persistedBytes = batch.flushedBytes;
+    }
     _stopProgressTimer();
     _alignProgress();
   }
@@ -433,22 +530,25 @@ class SubtitleLibraryImport {
   /// 导入线程只更新底层作品集合；展示计数由定时器逐 1 追赶，不在导入循环里
   /// sleep、暂停或限制吞吐。结束、报错或取消时立即对齐最终值，避免 UI 残留。
   void _alignProgress() {
-    if (onProgress == null) return;
     _displayedWorks = _importedWorks.length;
-    if (_displayedWorks == _lastProgressReported) return;
-    _lastProgressReported = _displayedWorks;
-    onProgress!(_displayedWorks);
+    if (_displayedWorks != _lastProgressReported) {
+      _lastProgressReported = _displayedWorks;
+      onProgress?.call(_displayedWorks);
+    }
+    _emitProgress();
   }
 
   void _reportProgress() {
-    if (onProgress == null) return;
     final target = _importedWorks.length;
     final gap = target - _displayedWorks;
-    if (gap <= 0) return;
-    _displayedWorks += gap <= _progressStep ? gap : _progressStep;
-    if (_displayedWorks == _lastProgressReported) return;
-    _lastProgressReported = _displayedWorks;
-    onProgress!(_displayedWorks);
+    if (gap > 0) {
+      _displayedWorks += gap <= _progressStep ? gap : _progressStep;
+      if (_displayedWorks != _lastProgressReported) {
+        _lastProgressReported = _displayedWorks;
+        onProgress?.call(_displayedWorks);
+      }
+    }
+    _emitProgress();
   }
 
   void _addErrors(int count, String message) {
