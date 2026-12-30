@@ -94,6 +94,7 @@ void main() {
 
       expect(importer.errors, 0);
       expect(importer.imported, 6);
+      expect(progress.last, 6);
       expect(await library.getMeta('path_dirty'), '0');
       final rows = await library.getAllFiles();
       final paths = rows.map((r) => r['relative_path'] as String).toSet();

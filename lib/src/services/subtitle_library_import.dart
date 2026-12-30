@@ -21,6 +21,11 @@ class SubtitleLibraryImport {
   int imported = 0;
   int errors = 0;
   int _nestedExpanded = 0;
+  int _lastProgressReported = 0;
+  final Stopwatch _progressWatch = Stopwatch()..start();
+
+  static const int _progressMinItems = 25;
+  static const int _progressMinIntervalMs = 100;
 
   final _directories = <String, String>{};
   final _used = <String>{};
@@ -68,6 +73,7 @@ class SubtitleLibraryImport {
     try {
       await _folder(source, batch, legacy);
       await batch.finish();
+      _reportFinalProgress();
     } catch (_) {
       await batch.abort();
       rethrow;
@@ -152,6 +158,7 @@ class SubtitleLibraryImport {
         prefix: prefix,
       );
       await batch.finish();
+      _reportFinalProgress();
     } catch (_) {
       await batch.abort();
       rethrow;
@@ -178,6 +185,7 @@ class SubtitleLibraryImport {
         prefix: const [],
       );
       await batch.finish();
+      _reportFinalProgress();
     } catch (_) {
       await batch.abort();
       rethrow;
@@ -282,7 +290,23 @@ class SubtitleLibraryImport {
 
   void _progress() {
     imported++;
-    if (imported % 500 == 0) onProgress?.call(imported);
+    if (onProgress == null) return;
+    if (imported - _lastProgressReported < _progressMinItems) return;
+    if (_progressWatch.elapsedMilliseconds < _progressMinIntervalMs) return;
+    _reportProgress();
+  }
+
+  void _reportProgress() {
+    if (onProgress == null || imported == _lastProgressReported) return;
+    _lastProgressReported = imported;
+    _progressWatch.reset();
+    onProgress!(imported);
+  }
+
+  void _reportFinalProgress() {
+    if (onProgress == null || imported == _lastProgressReported) return;
+    _lastProgressReported = imported;
+    onProgress!(imported);
   }
 
   void _addErrors(int count, String message) {
