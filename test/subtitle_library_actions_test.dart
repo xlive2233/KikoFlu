@@ -60,6 +60,7 @@ void main() {
 
       await write('已解析/RJ123456/a.lrc', [1, 0, 0]);
       await write('已解析/RJ123457/Disc/b.srt', [2, 0, 0]);
+      await write('已解析/RJ123457/Disc/keep.bin', [11]);
       await write('未知作品/loose.vtt', [3, 0, 0]);
       await (await database.database).insert('subtitle_files', {
         'file_name': 'lazy.lrc',
@@ -106,6 +107,42 @@ void main() {
       await archive.dispose();
       expect(await Directory(exportDir).exists(), isFalse);
 
+      // 单目录删除：清索引后整目录一次 rename 进回收站，立即返回；后台只清
+      // 字幕文件并还原非字幕文件，共享 .kikoflu-lazy 和其他作品不受影响。
+      await write('.kikoflu-lazy/archives/shared.zip', [6]);
+      final workKeep = File(
+        p.join(root, '已解析', 'RJ123457', 'Disc', 'keep.bin'),
+      );
+      final folderStopwatch = Stopwatch()..start();
+      final folderDeleted = await SubtitleLibraryService.delete(
+        p.join(root, '已解析', 'RJ123457'),
+        directory: true,
+      );
+      folderStopwatch.stop();
+      expect(folderDeleted, isTrue);
+      expect(folderStopwatch.elapsedMilliseconds, lessThan(2000));
+      expect(
+        (await database.getAllFiles())
+            .map((row) => row['relative_path'] as String)
+            .toSet(),
+        {'已解析/RJ123456/a.lrc', '已解析/RJ123456/lazy.lrc', '未知作品/loose.vtt'},
+      );
+      expect(
+        await File(p.join(root, '已解析', 'RJ123457', 'Disc', 'b.srt')).exists(),
+        isFalse,
+      );
+      expect(
+        await File(
+          p.join(root, '.kikoflu-lazy', 'archives', 'shared.zip'),
+        ).exists(),
+        isTrue,
+      );
+      for (var i = 0; i < 50 && !await workKeep.exists(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(await workKeep.readAsBytes(), [11]);
+      await workKeep.delete();
+
       await write('keep.bin', [7]);
       await write('.kikoflu-lazy/archives/lazy.zip', [6]);
       await write('.kikoflu-test-marker', [5]);
@@ -114,7 +151,7 @@ void main() {
       await audio.writeAsBytes([8, 8]);
 
       final deleted = await SubtitleLibraryService.deleteAllSubtitles();
-      expect(deleted, 4);
+      expect(deleted, 3);
       expect(await database.getAllFiles(), isEmpty);
       expect(await database.getMeta('path_dirty'), '0');
       expect(

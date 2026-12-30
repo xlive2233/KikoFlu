@@ -135,20 +135,20 @@ abstract class S {
   /// No description provided for @subtitleImportProgress.
   ///
   /// In en, this message translates to:
-  /// **'Subtitles imported: {count}…'**
+  /// **'Works imported: {count}…'**
   String subtitleImportProgress(int count);
 
   /// No description provided for @subtitleImportComplete.
   ///
   /// In en, this message translates to:
-  /// **'Subtitles imported: {count}.'**
-  String subtitleImportComplete(int count);
+  /// **'Imported {works} works ({files} subtitle files).'**
+  String subtitleImportComplete(int works, int files);
 
   /// No description provided for @subtitleImportPartial.
   ///
   /// In en, this message translates to:
-  /// **'Imported: {imported}; failed: {failed}. Source files were kept. See the app log for details.'**
-  String subtitleImportPartial(int imported, int failed);
+  /// **'Imported {works} works ({files} subtitle files); failed: {failed}. Source files were kept. See the app log for details.'**
+  String subtitleImportPartial(int works, int files, int failed);
 
   /// No description provided for @subtitleImportNoFiles.
   ///
@@ -6941,6 +6941,12 @@ abstract class S {
   /// In en, this message translates to:
   /// **'Export all subtitles'**
   String get exportAllSubtitles;
+
+  /// No description provided for @confirmExportAllSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Export all subtitles?\n\n{works} works ({files} subtitle files) will be packed into a ZIP with the original work folder structure preserved.'**
+  String confirmExportAllSubtitles(int works, int files);
 
   /// No description provided for @packingAllSubtitles.
   ///

@@ -5,7 +5,7 @@
   "subtitleZipEncodingUtf8": "UTF-8 (unmarked)",
   "subtitleZipEncodingCp437": "Standard ZIP (CP437)",
   "subtitleZipEncodingGbk": "Legacy Simplified Chinese (GBK)",
-  "subtitleImportProgress": "Subtitles imported: {count}…",
+  "subtitleImportProgress": "Works imported: {count}…",
   "@subtitleImportProgress": {
     "placeholders": {
       "count": {
@@ -13,18 +13,24 @@
       }
     }
   },
-  "subtitleImportComplete": "Subtitles imported: {count}.",
+  "subtitleImportComplete": "Imported {works} works ({files} subtitle files).",
   "@subtitleImportComplete": {
     "placeholders": {
-      "count": {
+      "works": {
+        "type": "int"
+      },
+      "files": {
         "type": "int"
       }
     }
   },
-  "subtitleImportPartial": "Imported: {imported}; failed: {failed}. Source files were kept. See the app log for details.",
+  "subtitleImportPartial": "Imported {works} works ({files} subtitle files); failed: {failed}. Source files were kept. See the app log for details.",
   "@subtitleImportPartial": {
     "placeholders": {
-      "imported": {
+      "works": {
+        "type": "int"
+      },
+      "files": {
         "type": "int"
       },
       "failed": {
@@ -2312,6 +2318,17 @@
   "deleteAllFailed": "Failed to delete all subtitles",
   "noSubtitleToDelete": "The subtitle library is empty",
   "exportAllSubtitles": "Export all subtitles",
+  "confirmExportAllSubtitles": "Export all subtitles?\n\n{works} works ({files} subtitle files) will be packed into a ZIP with the original work folder structure preserved.",
+  "@confirmExportAllSubtitles": {
+    "placeholders": {
+      "works": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
   "packingAllSubtitles": "Packing all subtitles...",
   "exportedAllSubtitles": "Exported {count} subtitles",
   "noSubtitleToExport": "No subtitles to export"

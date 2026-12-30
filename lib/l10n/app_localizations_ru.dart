@@ -26,17 +26,17 @@ class SRu extends S {
 
   @override
   String subtitleImportProgress(int count) {
-    return 'Импортировано субтитров: $count…';
+    return 'Импортировано работ: $count…';
   }
 
   @override
-  String subtitleImportComplete(int count) {
-    return 'Импортировано субтитров: $count.';
+  String subtitleImportComplete(int works, int files) {
+    return 'Импортировано работ: $works (файлов субтитров: $files).';
   }
 
   @override
-  String subtitleImportPartial(int imported, int failed) {
-    return 'Импортировано: $imported; ошибок: $failed. Исходные файлы сохранены. Подробности — в журнале приложения.';
+  String subtitleImportPartial(int works, int files, int failed) {
+    return 'Импортировано работ: $works (файлов субтитров: $files); ошибок: $failed. Исходные файлы сохранены. Подробности — в журнале приложения.';
   }
 
   @override
@@ -3924,6 +3924,11 @@ class SRu extends S {
 
   @override
   String get exportAllSubtitles => 'Экспортировать все субтитры';
+
+  @override
+  String confirmExportAllSubtitles(int works, int files) {
+    return 'Экспортировать все субтитры?\n\n$works работ ($files файлов субтитров) будут упакованы в ZIP с сохранением структуры папок произведений.';
+  }
 
   @override
   String get packingAllSubtitles => 'Упаковка всех субтитров...';

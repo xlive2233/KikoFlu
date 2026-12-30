@@ -26,17 +26,17 @@ class SJa extends S {
 
   @override
   String subtitleImportProgress(int count) {
-    return '字幕ファイルを $count 件インポート済み…';
+    return '作品を $count 件インポート済み…';
   }
 
   @override
-  String subtitleImportComplete(int count) {
-    return '字幕ファイルを $count 件インポートしました。';
+  String subtitleImportComplete(int works, int files) {
+    return '作品を $works 件（字幕ファイル $files 件）インポートしました。';
   }
 
   @override
-  String subtitleImportPartial(int imported, int failed) {
-    return '成功: $imported 件、失敗: $failed 件。元のファイルは保持されています。詳細はアプリのログをご確認ください。';
+  String subtitleImportPartial(int works, int files, int failed) {
+    return '成功: $works 作品（字幕ファイル $files 件）、失敗: $failed 件。元のファイルは保持されています。詳細はアプリのログをご確認ください。';
   }
 
   @override
@@ -3793,6 +3793,11 @@ class SJa extends S {
 
   @override
   String get exportAllSubtitles => 'すべての字幕をエクスポート';
+
+  @override
+  String confirmExportAllSubtitles(int works, int files) {
+    return 'すべての字幕をエクスポートしますか？\n\n$works 作品（字幕ファイル $files 件）を作品フォルダー構造のまま ZIP にまとめます。';
+  }
 
   @override
   String get packingAllSubtitles => 'すべての字幕をパックしています...';

@@ -26,17 +26,17 @@ class SZh extends S {
 
   @override
   String subtitleImportProgress(int count) {
-    return '已导入 $count 个字幕文件…';
+    return '已导入 $count 部作品…';
   }
 
   @override
-  String subtitleImportComplete(int count) {
-    return '成功导入 $count 个字幕文件。';
+  String subtitleImportComplete(int works, int files) {
+    return '成功导入 $works 部作品（$files 个字幕文件）。';
   }
 
   @override
-  String subtitleImportPartial(int imported, int failed) {
-    return '成功导入 $imported 个，失败 $failed 个。来源文件已保留，详情请查看应用日志。';
+  String subtitleImportPartial(int works, int files, int failed) {
+    return '成功导入 $works 部作品（$files 个字幕文件），失败 $failed 个。来源文件已保留，详情请查看应用日志。';
   }
 
   @override
@@ -3771,6 +3771,11 @@ class SZh extends S {
   String get exportAllSubtitles => '导出全部字幕';
 
   @override
+  String confirmExportAllSubtitles(int works, int files) {
+    return '确定导出全部字幕吗？\n\n将把 $works 部作品（$files 个字幕文件）打包为 ZIP，并保留原有作品目录结构。';
+  }
+
+  @override
   String get packingAllSubtitles => '正在打包全部字幕...';
 
   @override
@@ -3804,17 +3809,17 @@ class SZhHant extends SZh {
 
   @override
   String subtitleImportProgress(int count) {
-    return '已匯入 $count 個字幕檔案…';
+    return '已匯入 $count 部作品…';
   }
 
   @override
-  String subtitleImportComplete(int count) {
-    return '成功匯入 $count 個字幕檔案。';
+  String subtitleImportComplete(int works, int files) {
+    return '成功匯入 $works 部作品（$files 個字幕檔案）。';
   }
 
   @override
-  String subtitleImportPartial(int imported, int failed) {
-    return '成功匯入 $imported 個，失敗 $failed 個。來源檔案已保留，詳情請查看應用程式日誌。';
+  String subtitleImportPartial(int works, int files, int failed) {
+    return '成功匯入 $works 部作品（$files 個字幕檔案），失敗 $failed 個。來源檔案已保留，詳情請查看應用程式日誌。';
   }
 
   @override
@@ -7547,6 +7552,11 @@ class SZhHant extends SZh {
 
   @override
   String get exportAllSubtitles => '匯出全部字幕';
+
+  @override
+  String confirmExportAllSubtitles(int works, int files) {
+    return '確定匯出全部字幕嗎？\n\n將把 $works 部作品（$files 個字幕檔案）打包為 ZIP，並保留原有作品目錄結構。';
+  }
 
   @override
   String get packingAllSubtitles => '正在打包全部字幕...';

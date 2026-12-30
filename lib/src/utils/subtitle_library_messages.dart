@@ -14,13 +14,17 @@ String subtitleImportMessage(S l10n, ImportResult result) {
     case SubtitleImportStatus.completed:
       if (result.errorCount > 0) {
         return l10n.subtitleImportPartial(
+          result.importedWorks,
           result.importedCount,
           result.errorCount,
         );
       }
       return result.importedCount == 0
           ? l10n.subtitleImportNoFiles
-          : l10n.subtitleImportComplete(result.importedCount);
+          : l10n.subtitleImportComplete(
+              result.importedWorks,
+              result.importedCount,
+            );
   }
 }
 

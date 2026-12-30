@@ -742,12 +742,27 @@ class SubtitleLibraryStorage {
         } else if (!directory) {
           throw const SubtitleStoragePathException('不是字幕文件');
         } else if (type == FileSystemEntityType.directory) {
+          if (relative == '.' || relative.isEmpty) {
+            throw const SubtitleStoragePathException('不能删除字幕库根目录');
+          }
+          final first = relative.split('/').first;
+          if (first == lazyDirectoryName || first.startsWith('.kikoflu-')) {
+            throw const SubtitleStoragePathException('不能删除字幕库内部目录');
+          }
           if (await fs.type(absolute(relative), followLinks: false) ==
               FileSystemEntityType.link) {
             throw const SubtitleStoragePathException('不跟随符号链接');
           }
-          await fs.directory(absolute(relative)).delete(recursive: true);
+          // 单事务清掉该目录的索引，再把整棵目录一次 rename 进同卷回收站，
+          // 立即释放 UI；后台 isolate 只清字幕文件并还原非字幕文件。
           await database.deleteByRelativePathPrefix(relative);
+          if (fs is LocalFileSystem) {
+            _moveDirectoryToTrashSync(rootPath, relative);
+            _enqueueTrashCleanup(rootPath);
+          } else {
+            await _moveDirectoryToTrashWithFs(relative);
+            await _cleanupTrashWithFs();
+          }
         } else if (type != FileSystemEntityType.link &&
             await database.containsPath(relative, directory: true)) {
           await database.deleteByRelativePathPrefix(relative);
@@ -770,6 +785,31 @@ class SubtitleLibraryStorage {
     }
     return dbDeleted;
   }, maintain: false);
+
+  Future<void> _moveDirectoryToTrashWithFs(String relative) async {
+    final source = fs.directory(
+      SubtitleStoragePathPolicy.existingPath(rootPath, relative, fs.path),
+    );
+    if (await fs.type(source.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const SubtitleStoragePathException('目录不存在');
+    }
+    var trashPath = fs.path.join(
+      rootPath,
+      '.kikoflu-trash-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    var suffix = 1;
+    while (await fs.type(trashPath, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      trashPath = fs.path.join(
+        rootPath,
+        '.kikoflu-trash-${DateTime.now().microsecondsSinceEpoch}-${suffix++}',
+      );
+    }
+    final destination = fs.path.joinAll([trashPath, ...relative.split('/')]);
+    await fs.directory(fs.path.dirname(destination)).create(recursive: true);
+    await source.rename(destination);
+  }
 
   Future<void> _moveSubtitleDirectoriesToTrashWithFs() async {
     if (await fs.type(rootPath, followLinks: false) !=
@@ -893,6 +933,26 @@ void _enqueueTrashCleanup(String rootPath) {
 
 Future<int> _cleanupTrashInBackground(String rootPath) =>
     Isolate.run(() => _cleanupTrashDirsSync(rootPath));
+
+void _moveDirectoryToTrashSync(String rootPath, String relative) {
+  final sourceParts = relative.split('/');
+  final source = io.Directory(p.joinAll([rootPath, ...sourceParts]));
+  if (io.FileSystemEntity.typeSync(source.path, followLinks: false) !=
+      io.FileSystemEntityType.directory) {
+    throw const SubtitleStoragePathException('目录不存在');
+  }
+  final stamp = DateTime.now().microsecondsSinceEpoch;
+  var trashPath = p.join(rootPath, '.kikoflu-trash-$stamp');
+  var suffix = 1;
+  while (io.FileSystemEntity.typeSync(trashPath, followLinks: false) !=
+      io.FileSystemEntityType.notFound) {
+    trashPath = p.join(rootPath, '.kikoflu-trash-$stamp-${suffix++}');
+  }
+  // 在回收站内保留原相对路径，后台清理才能把非字幕文件放回原位置。
+  final destination = p.joinAll([trashPath, ...sourceParts]);
+  io.Directory(p.dirname(destination)).createSync(recursive: true);
+  source.renameSync(destination);
+}
 
 bool _moveSubtitleDirectoriesToTrashSync(String rootPath) {
   final root = io.Directory(rootPath);

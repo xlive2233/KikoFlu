@@ -366,10 +366,12 @@ class SubtitleDatabase {
 
   Future<int> deleteByRelativePathPrefix(String relative) async {
     final db = await database;
-    return db.delete(
-      'subtitle_files',
-      where: descendants,
-      whereArgs: bounds(relative),
+    return db.transaction(
+      (txn) => txn.delete(
+        'subtitle_files',
+        where: 'relative_path = ? OR ($descendants)',
+        whereArgs: [relative, ...bounds(relative)],
+      ),
     );
   }
 

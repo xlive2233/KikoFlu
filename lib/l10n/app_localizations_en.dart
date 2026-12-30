@@ -26,17 +26,17 @@ class SEn extends S {
 
   @override
   String subtitleImportProgress(int count) {
-    return 'Subtitles imported: $count…';
+    return 'Works imported: $count…';
   }
 
   @override
-  String subtitleImportComplete(int count) {
-    return 'Subtitles imported: $count.';
+  String subtitleImportComplete(int works, int files) {
+    return 'Imported $works works ($files subtitle files).';
   }
 
   @override
-  String subtitleImportPartial(int imported, int failed) {
-    return 'Imported: $imported; failed: $failed. Source files were kept. See the app log for details.';
+  String subtitleImportPartial(int works, int files, int failed) {
+    return 'Imported $works works ($files subtitle files); failed: $failed. Source files were kept. See the app log for details.';
   }
 
   @override
@@ -3901,6 +3901,11 @@ class SEn extends S {
 
   @override
   String get exportAllSubtitles => 'Export all subtitles';
+
+  @override
+  String confirmExportAllSubtitles(int works, int files) {
+    return 'Export all subtitles?\n\n$works works ($files subtitle files) will be packed into a ZIP with the original work folder structure preserved.';
+  }
 
   @override
   String get packingAllSubtitles => 'Packing all subtitles...';

@@ -121,6 +121,7 @@ void main() {
       await SubtitleLibraryService.ensureInitialized();
       final progress = <int>[];
       late int imported;
+      late int importedWorks;
       late int errors;
       await SubtitleLibraryService.withStorage((storage) async {
         final importer = SubtitleLibraryImport(
@@ -129,9 +130,11 @@ void main() {
         );
         await importer.safManifest(manifestFile.path, 'Root');
         imported = importer.imported;
+        importedWorks = importer.importedWorks;
         errors = importer.errors;
       });
       expect(imported, 2);
+      expect(importedWorks, 2);
       expect(errors, 0);
       expect(progress.last, 2);
       expect(

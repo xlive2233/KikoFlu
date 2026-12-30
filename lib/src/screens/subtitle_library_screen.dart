@@ -225,14 +225,26 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   }
 
   Future<void> _exportAllSubtitles() async {
-    if ((_stats?.totalFiles ?? 0) == 0) {
+    final stats = _stats;
+    if (stats == null || stats.totalFiles == 0) {
       SnackBarUtil.showError(context, S.of(context).noSubtitleToExport);
       return;
     }
+    final confirmed = await showCommonConfirmationDialog(
+      context: context,
+      title: S.of(context).exportAllSubtitles,
+      content: Text(
+        S
+            .of(context)
+            .confirmExportAllSubtitles(stats.totalWorks, stats.totalFiles),
+      ),
+      confirmLabel: S.of(context).exportAsZip,
+    );
+    if (confirmed != true || !mounted) return;
     var dialogOpen = true;
     final updateProgress = _showExportProgressDialog(
       S.of(context).packingAllSubtitles,
-      initialTotal: _stats?.totalFiles ?? 0,
+      initialTotal: stats.totalFiles,
     );
     SubtitleLibraryExportArchive? archive;
     try {

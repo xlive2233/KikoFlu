@@ -395,8 +395,12 @@ class SubtitleLibraryService {
     return folders;
   }
 
-  static ImportResult _result(int imported, int errors) =>
-      ImportResult(importedCount: imported, errorCount: errors);
+  static ImportResult _result(int imported, int errors, {int works = 0}) =>
+      ImportResult(
+        importedCount: imported,
+        importedWorks: works,
+        errorCount: errors,
+      );
   static ImportResult _failure(Object error) {
     _log.captureOutput('[SubtitleLibrary] 导入未完成: $error');
     return const ImportResult(status: SubtitleImportStatus.failed);
@@ -435,7 +439,7 @@ class SubtitleLibraryService {
           }
         }
         _cacheUpdateController.add(null);
-        return _result(imported, errors);
+        return _result(imported, errors, works: imported);
       });
     } catch (e) {
       return _failure(e);
@@ -505,7 +509,11 @@ class SubtitleLibraryService {
             errorCount: android?.errorCount ?? 0,
           );
           _cacheUpdateController.add(null);
-          return _result(importer.imported, importer.errors);
+          return _result(
+            importer.imported,
+            importer.errors,
+            works: importer.importedWorks,
+          );
         }
         if (isArchive) {
           final source = await File(sourcePath).resolveSymbolicLinks();
@@ -524,6 +532,7 @@ class SubtitleLibraryService {
           return _result(
             importer.imported,
             importer.errors + (android?.errorCount ?? 0),
+            works: importer.importedWorks,
           );
         }
         final source = await Directory(sourcePath).resolveSymbolicLinks();
@@ -538,6 +547,7 @@ class SubtitleLibraryService {
         return _result(
           importer.imported,
           importer.errors + (android?.errorCount ?? 0),
+          works: importer.importedWorks,
         );
       });
     } catch (e) {
@@ -593,7 +603,11 @@ class SubtitleLibraryService {
           adoptSource: adoptSource,
         );
         _cacheUpdateController.add(null);
-        return _result(importer.imported, importer.errors);
+        return _result(
+          importer.imported,
+          importer.errors,
+          works: importer.importedWorks,
+        );
       });
     } catch (e) {
       return _failure(e);
@@ -695,6 +709,7 @@ enum SubtitleImportStatus { completed, cancelled, invalidSource, failed }
 class ImportResult {
   final SubtitleImportStatus status;
   final int importedCount;
+  final int importedWorks;
   final int errorCount;
   bool get success =>
       status == SubtitleImportStatus.completed && importedCount > 0;
@@ -702,6 +717,7 @@ class ImportResult {
   const ImportResult({
     this.status = SubtitleImportStatus.completed,
     this.importedCount = 0,
+    this.importedWorks = 0,
     this.errorCount = 0,
   });
 }
@@ -709,11 +725,13 @@ class ImportResult {
 /// 字幕库统计信息
 class LibraryStats {
   final int totalFiles;
+  final int totalWorks;
   final int totalSize;
   final int folderCount;
 
   LibraryStats({
     required this.totalFiles,
+    this.totalWorks = 0,
     required this.totalSize,
     required this.folderCount,
   });
@@ -722,14 +740,26 @@ class LibraryStats {
     var count = 0;
     var size = 0;
     var folders = 0;
-    void visit(List<Map<String, dynamic>> items) {
+    final works = <String>{};
+    void visit(
+      List<Map<String, dynamic>> items, {
+      String? category,
+      String? workKey,
+    }) {
       for (final item in items) {
         if (item['type'] == 'folder') {
           folders++;
-          visit(item['children'] as List<Map<String, dynamic>>);
+          final title = item['title'] as String? ?? '';
+          visit(
+            item['children'] as List<Map<String, dynamic>>,
+            category: category ?? title,
+            workKey: workKey ?? (category == null ? null : '$category/$title'),
+          );
         } else {
           count++;
           size += item['size'] as int? ?? 0;
+          final title = item['title'] as String? ?? '';
+          works.add(workKey ?? (category == null ? title : '$category/$title'));
         }
       }
     }
@@ -737,6 +767,7 @@ class LibraryStats {
     visit(files);
     return LibraryStats(
       totalFiles: count,
+      totalWorks: works.length,
       totalSize: size,
       folderCount: folders,
     );

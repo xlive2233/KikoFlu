@@ -23,6 +23,8 @@ class SubtitleLibraryImport {
   final void Function(int)? onProgress;
   int imported = 0;
   int errors = 0;
+  final Set<String> _importedWorks = <String>{};
+  int get importedWorks => _importedWorks.length;
   int _nestedExpanded = 0;
   int _lastProgressReported = 0;
   Timer? _progressTimer;
@@ -134,7 +136,7 @@ class SubtitleLibraryImport {
           storage.fs.path.basename(entry.path),
           bytes,
         );
-        _progress();
+        _progress(parent);
       } catch (e) {
         _error(e);
       }
@@ -278,7 +280,7 @@ class SubtitleLibraryImport {
             entryIndex: ordinal,
             modifiedAt: modifiedAt,
           );
-          _progress();
+          _progress(parent);
         } catch (e) {
           _error(e);
         }
@@ -355,7 +357,7 @@ class SubtitleLibraryImport {
             archiveKey: archiveKey,
             zipEntry: entry,
           );
-          _progress();
+          _progress(parent);
         }
       } catch (e) {
         _error(e);
@@ -390,8 +392,12 @@ class SubtitleLibraryImport {
   bool _isSubtitle(String path) =>
       SubtitleLibraryRules.extensions.contains(p.extension(path).toLowerCase());
 
-  void _progress() {
+  void _progress(String parent) {
     imported++;
+    // 作品根目录统一由 _directory() 生成（已解析/RJxxxxxx 或顶层作品文件夹）。
+    final parts = parent.split('/');
+    final workKey = parts.length >= 2 ? '${parts[0]}/${parts[1]}' : parent;
+    _importedWorks.add(workKey);
   }
 
   void _startProgressTimer() {
@@ -414,9 +420,11 @@ class SubtitleLibraryImport {
   }
 
   void _reportProgress() {
-    if (onProgress == null || imported == _lastProgressReported) return;
-    _lastProgressReported = imported;
-    onProgress!(imported);
+    if (onProgress == null) return;
+    final works = _importedWorks.length;
+    if (works == _lastProgressReported) return;
+    _lastProgressReported = works;
+    onProgress!(works);
   }
 
   void _addErrors(int count, String message) {
