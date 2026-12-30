@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +13,7 @@ import 'subtitle_database.dart';
 import 'subtitle_library_access.dart';
 import 'subtitle_library_export.dart';
 import 'subtitle_library_tree_builder.dart';
+import 'subtitle_library_directory_page.dart';
 import 'subtitle_source_status.dart';
 import 'subtitle_library_import.dart';
 export 'subtitle_library_import.dart'
@@ -31,8 +32,62 @@ export 'subtitle_library_storage.dart' show SubtitleWriteCancelled;
 export 'subtitle_zip_names.dart' show SubtitleZipLegacyEncoding;
 
 /// Serialize library access with path repairs and root selection.
+/// 字幕库分页索引网关。新分页路径只允许访问分页/搜索方法；
+/// 测试可注入 fake，确认大库浏览不会回退到 [getAllFiles]。
+abstract class SubtitleLibraryIndex {
+  Future<List<Map<String, dynamic>>> getAllFiles();
+  Future<SubtitleLibraryDirectoryQueryResult> getDirectoryChildren({
+    required String relativeDir,
+    int limit,
+    int offset,
+  });
+  Future<List<Map<String, dynamic>>> searchFilesPage({
+    required String query,
+    int limit,
+    int offset,
+  });
+}
+
+class _DatabaseSubtitleLibraryIndex implements SubtitleLibraryIndex {
+  const _DatabaseSubtitleLibraryIndex();
+
+  @override
+  Future<List<Map<String, dynamic>>> getAllFiles() =>
+      SubtitleDatabase.instance.getAllFiles();
+
+  @override
+  Future<SubtitleLibraryDirectoryQueryResult> getDirectoryChildren({
+    required String relativeDir,
+    int limit = 100,
+    int offset = 0,
+  }) =>
+      SubtitleDatabase.instance.getDirectoryChildren(
+        relativeDir: relativeDir,
+        limit: limit,
+        offset: offset,
+      );
+
+  @override
+  Future<List<Map<String, dynamic>>> searchFilesPage({
+    required String query,
+    int limit = 100,
+    int offset = 0,
+  }) =>
+      SubtitleDatabase.instance.searchFilesPage(
+        query: query,
+        limit: limit,
+        offset: offset,
+      );
+}
+
 class SubtitleLibraryService {
   static final _log = LogService.instance;
+
+  @visibleForTesting
+  static SubtitleLibraryIndex? debugLibraryIndex;
+
+  static SubtitleLibraryIndex get _libraryIndex =>
+      debugLibraryIndex ?? const _DatabaseSubtitleLibraryIndex();
   static const parsedFolderName = SubtitleLibraryRules.parsedFolderName;
   static const unknownFolderName = SubtitleLibraryRules.unknownFolderName;
   static const savedFolderName = SubtitleLibraryRules.savedFolderName;
@@ -111,6 +166,118 @@ class SubtitleLibraryService {
   static Future<Set<int>> getSubtitleWorkIds() async {
     final root = await getSubtitleLibraryDirectory();
     return _storageFor(root.path).database.getDistinctWorkIds();
+  }
+
+  /// 大库分页：只读取指定目录的直接子项，不递归整棵树，也不扫描归档内容。
+  static Future<SubtitleLibraryDirectoryPage> getDirectoryPage({
+    required String relativeDir,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final root = await getSubtitleLibraryDirectory();
+    final normalizedDir = _normalizeLibraryRelativeDir(relativeDir);
+    final pageSize = limit.clamp(1, 500);
+    final start = offset < 0 ? 0 : offset;
+    final rows = await _libraryIndex.getDirectoryChildren(
+      relativeDir: normalizedDir,
+      limit: pageSize + 1,
+      offset: start,
+    );
+    final hasMore = rows.rows.length > pageSize;
+    final pageRows = hasMore ? rows.rows.sublist(0, pageSize) : rows.rows;
+    final items = pageRows
+        .map((row) => _directoryNodeFromRow(row, root.path, normalizedDir))
+        .toList();
+    return SubtitleLibraryDirectoryPage(
+      rootPath: root.path,
+      relativeDir: normalizedDir,
+      items: items,
+      offset: start,
+      limit: pageSize,
+      hasMore: hasMore,
+    );
+  }
+
+  /// 大库搜索分页：只查询匹配的当前页，不在内存中过滤 20 万行。
+  static Future<List<Map<String, dynamic>>> searchLibraryFilesPage({
+    required String query,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final root = await getSubtitleLibraryDirectory();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final pageSize = limit.clamp(1, 500);
+    final start = offset < 0 ? 0 : offset;
+    final rows = await _libraryIndex.searchFilesPage(
+      query: trimmed,
+      limit: pageSize,
+      offset: start,
+    );
+    return rows.map((row) => _fileNodeFromRow(row, root.path)).toList();
+  }
+
+  static String _normalizeLibraryRelativeDir(String value) {
+    var relative = value.replaceAll('\\', '/').trim();
+    if (relative.isEmpty || relative == '.') return '';
+    final parts = relative
+        .split('/')
+        .where((part) => part.isNotEmpty && part != '.')
+        .toList();
+    if (parts.any((part) => part == '..')) {
+      throw ArgumentError('非法字幕库目录路径');
+    }
+    return parts.join('/');
+  }
+
+  static Map<String, dynamic> _directoryNodeFromRow(
+    Map<String, dynamic> row,
+    String rootPath,
+    String parentRelativeDir,
+  ) {
+    final name = row['child_name'] as String? ?? '';
+    final isFolder = row['is_folder'] == 1;
+    final relativePath = parentRelativeDir.isEmpty
+        ? name
+        : '$parentRelativeDir/$name';
+    final fullPath = p.join(rootPath, relativePath);
+    if (isFolder) {
+      return <String, dynamic>{
+        'type': 'folder',
+        'title': name,
+        'path': fullPath,
+        'relativePath': relativePath,
+        'children': <Map<String, dynamic>>[],
+        'isLazyDirectory': true,
+        // 未做深层 count 时为 null；UI 不应把“未计数”显示成 0。
+        'directCount': null,
+      };
+    }
+    return _fileNodeFromRow(row, rootPath, fallbackName: name);
+  }
+
+  static Map<String, dynamic> _fileNodeFromRow(
+    Map<String, dynamic> row,
+    String rootPath, {
+    String? fallbackName,
+  }) {
+    final relativePath = row['relative_path'] as String? ?? '';
+    final fileName = row['file_name'] as String? ??
+        fallbackName ??
+        (relativePath.isEmpty ? '' : p.basename(relativePath));
+    final hasLazy = row['has_lazy'] == 1;
+    final hasContent = row['has_content'] == 1 || hasLazy;
+    return <String, dynamic>{
+      'type': 'text',
+      'title': fileName,
+      'path': p.join(rootPath, relativePath),
+      'relativePath': relativePath,
+      'size': row['file_size'] as int?,
+      'modified': row['modified_at'] as String?,
+      'archiveKey': row['archive_key'],
+      'hasContent': hasContent,
+      'hasLazy': hasLazy,
+    };
   }
 
   /// 快速读取字幕库索引。普通打开不扫描磁盘、不解析 ZIP；建树分块让出事件
@@ -879,6 +1046,11 @@ class SubtitleLibraryDiagnostics {
     this.archiveDirectoryExists,
     this.archiveFileCount,
     this.archiveCountError,
+    this.currentDirectory,
+    this.pageOffset,
+    this.pageSize,
+    this.hasMore,
+    this.paginationMode,
   });
 
   final int? fileCount;
@@ -889,6 +1061,35 @@ class SubtitleLibraryDiagnostics {
   final bool? archiveDirectoryExists;
   final int? archiveFileCount;
   final String? archiveCountError;
+  final String? currentDirectory;
+  final int? pageOffset;
+  final int? pageSize;
+  final bool? hasMore;
+  final String? paginationMode;
+
+  SubtitleLibraryDiagnostics copyWith({
+    String? currentDirectory,
+    int? pageOffset,
+    int? pageSize,
+    bool? hasMore,
+    String? paginationMode,
+  }) {
+    return SubtitleLibraryDiagnostics(
+      fileCount: fileCount,
+      workCount: workCount,
+      totalSize: totalSize,
+      databaseBytes: databaseBytes,
+      databaseError: databaseError,
+      archiveDirectoryExists: archiveDirectoryExists,
+      archiveFileCount: archiveFileCount,
+      archiveCountError: archiveCountError,
+      currentDirectory: currentDirectory ?? this.currentDirectory,
+      pageOffset: pageOffset ?? this.pageOffset,
+      pageSize: pageSize ?? this.pageSize,
+      hasMore: hasMore ?? this.hasMore,
+      paginationMode: paginationMode ?? this.paginationMode,
+    );
+  }
 
   Map<String, dynamic> toLogMap() {
     return <String, dynamic>{
@@ -900,6 +1101,11 @@ class SubtitleLibraryDiagnostics {
       'lazy_archive_dir_exists': archiveDirectoryExists,
       'lazy_archive_files': archiveFileCount,
       'lazy_count_error': archiveCountError,
+      'current_directory': currentDirectory,
+      'page_offset': pageOffset,
+      'page_size': pageSize,
+      'has_more': hasMore,
+      'pagination_mode': paginationMode,
     };
   }
 
@@ -916,6 +1122,11 @@ class SubtitleLibraryDiagnostics {
       '字幕总大小：${totalSize == null ? '未知' : '$totalSize B'}',
       '数据库文件大小：${databaseBytes == null ? '未知' : '$databaseBytes B'}',
       '归档目录：$archiveState',
+      if (paginationMode != null) '加载方式：$paginationMode',
+      if (currentDirectory != null && currentDirectory!.isNotEmpty)
+        '当前目录：$currentDirectory',
+      if (pageSize != null)
+        '分页：${pageOffset ?? 0}-${(pageOffset ?? 0) + pageSize!}，更多=${hasMore == true ? '是' : '否'}',
     ].join('\n');
   }
 }

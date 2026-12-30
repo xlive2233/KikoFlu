@@ -33,6 +33,10 @@ class SubtitleLibraryFileList extends StatelessWidget {
     required this.onShowOptions,
     this.header,
     this.sourceStatuses = const {},
+    this.onLoadMore,
+    this.hasMore = false,
+    this.isLoadingMore = false,
+    this.loadMoreError,
   });
 
   final List<Map<String, dynamic>> items;
@@ -47,6 +51,10 @@ class SubtitleLibraryFileList extends StatelessWidget {
   final SubtitleLibraryFileOptions onShowOptions;
   final Widget? header;
   final Map<String, SubtitleSourceStatus> sourceStatuses;
+  final Future<void> Function()? onLoadMore;
+  final bool hasMore;
+  final bool isLoadingMore;
+  final Object? loadMoreError;
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +70,10 @@ class SubtitleLibraryFileList extends StatelessWidget {
         if (header != null) SliverToBoxAdapter(child: header),
       ],
       onRefresh: onRefresh,
+      onLoadMore: onLoadMore,
+      hasMore: hasMore,
+      isLoadingMore: isLoadingMore,
+      loadMoreError: loadMoreError,
       showEndIndicator: false,
       itemBuilder: (context, entry, index) {
         final item = entry.item;
@@ -261,9 +273,11 @@ class _SubtitleLibraryFileRow extends StatelessWidget {
                   ),
                 ],
               )
-            else if (isFolder)
+            else if (isFolder &&
+                item['isLazyDirectory'] != true &&
+                item['children'] is List)
               Text(
-                S.of(context).nItems((item['children'] as List?)?.length ?? 0),
+                S.of(context).nItems((item['children'] as List).length),
                 style: TextStyle(
                   fontSize: 12,
                   color: Colors.grey[600],

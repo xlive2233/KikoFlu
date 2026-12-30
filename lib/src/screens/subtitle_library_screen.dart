@@ -30,10 +30,11 @@ import '../widgets/floating_feed_toolbar.dart';
 import '../widgets/settings_option_dialog.dart';
 import '../widgets/radio_option_group.dart';
 import '../utils/subtitle_library_messages.dart';
-import 'package:flutter/services.dart';
 
 import '../services/subtitle_library_error_logger.dart';
 import '../services/subtitle_library_tree_builder.dart';
+import '../services/subtitle_library_directory_page.dart';
+import 'package:path/path.dart' as p;
 import '../services/subtitle_source_status.dart';
 import '../widgets/subtitle_library_error_panel.dart';
 
@@ -81,6 +82,21 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       <String, SubtitleSourceStatus>{};
   int _sourceStatusSeq = 0;
 
+  // 大库 SQL 分页模式：只保存当前目录/当前搜索页，不保留整棵文件树。
+  bool _lazyLibraryMode = false;
+  String _lazyRelativeDir = '';
+  int _pageOffset = 0;
+  int _pageSize = 100;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  Object? _loadMoreError;
+  bool _serverSearchMode = false;
+  String _activeSearchQuery = '';
+  int _searchOffset = 0;
+  bool _hasMoreSearch = false;
+  int _pageRequestSeq = 0;
+  Timer? _searchDebounce;
+
   /// 超过该元数据行数时先返回诊断/降级页，避免在主线程一次性构建超大树。
   /// 这不是真分页；用户确认后仍可尝试分块整理。
   static const int largeLibraryThreshold = 50000;
@@ -115,6 +131,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   @override
   void dispose() {
     SubtitleLibraryErrorScope.active = false;
+    _searchDebounce?.cancel();
     _cacheUpdateSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -380,6 +397,14 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       _diagnosticsError = null;
     });
 
+    if (forceRefresh && _lazyLibraryMode) {
+      try {
+        await SubtitleLibraryService.clearCache();
+      } catch (_) {
+        // 重扫失败时继续使用现有索引；错误会在分页查询/诊断中体现。
+      }
+    }
+
     SubtitleLibraryDiagnostics? diagnostics;
     try {
       diagnostics = await SubtitleLibraryService.getLibraryDiagnostics();
@@ -393,21 +418,19 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     if (!mounted || requestId != _loadSeq) return;
 
     final rowCount = diagnostics?.fileCount;
-    if (rowCount != null &&
+    final useLazyPagination = rowCount != null &&
         rowCount > largeLibraryThreshold &&
-        !_allowLargeTree) {
-      setState(() {
-        _isLoading = false;
-        _progressText = null;
-        _largeLibraryDegraded = true;
-        _files = const [];
-        _stats = LibraryStats(
-          totalFiles: rowCount,
-          totalWorks: diagnostics?.workCount ?? 0,
-          totalSize: diagnostics?.totalSize ?? 0,
-          folderCount: 0,
-        );
-      });
+        !_allowLargeTree;
+
+    if (useLazyPagination) {
+      await _openLazyDirectory(
+        _currentPath == _rootPath || _rootPath == null
+            ? (_rootPath ?? await SubtitleLibraryService.getSubtitleLibraryDirectory().then((d) => d.path))
+            : _currentPath,
+        requestId: requestId,
+        diagnostics: diagnostics,
+        reset: true,
+      );
       return;
     }
 
@@ -440,6 +463,11 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
         _stats = stats;
         _isLoading = false;
         _largeLibraryDegraded = false;
+        _lazyLibraryMode = false;
+        _serverSearchMode = false;
+        _hasMore = false;
+        _hasMoreSearch = false;
+        _loadMoreError = null;
         _progressText = null;
       });
       unawaited(_detectVisibleSources(requestId));
@@ -460,15 +488,333 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
         diagnostics: diagnostics?.toLogMap(),
       );
       if (!mounted || requestId != _loadSeq) return;
+      final isLargeLibrary = diagnostics?.fileCount != null &&
+          diagnostics!.fileCount! > largeLibraryThreshold;
+      final protection = isLargeLibrary
+          ? SubtitleLibraryLargeLibraryProtection(
+              rowCount: diagnostics.fileCount,
+              workCount: diagnostics.workCount,
+              databaseBytes: diagnostics.databaseBytes,
+              lazyArchiveDirectoryExists: diagnostics.archiveDirectoryExists,
+              lazyArchiveFileCount: diagnostics.archiveFileCount,
+              currentDirectory: _lazyRelativeDir,
+              pageOffset: _pageOffset,
+              pageSize: _pageSize,
+              cause: error,
+            )
+          : null;
       setState(() {
-        _errorMessage = '字幕库打开失败，字幕索引仍保留。可复制诊断信息后重试；不会删除数据库、字幕文件或归档。';
+        _errorMessage = isLargeLibrary
+            ? '大库分页加载失败，字幕索引仍保留。可复制诊断信息后重试；不会删除数据库、字幕文件或归档。'
+            : '字幕库打开失败，字幕索引仍保留。可复制诊断信息后重试；不会删除数据库、字幕文件或归档。';
         _isLoading = false;
         _progressText = null;
-        _lastError = error;
+        _largeLibraryDegraded = isLargeLibrary;
+        _lastError = protection ?? error;
         _lastStack = stack;
         _diagnostics = diagnostics;
       });
     }
+  }
+
+  String _relativeLibraryPath(String absolutePath) {
+    final root = _rootPath;
+    if (root == null || root.isEmpty) return '';
+    var relative = p.relative(absolutePath, from: root).replaceAll('\\', '/');
+    if (relative == '.') return '';
+    final parts = relative
+        .split('/')
+        .where((part) => part.isNotEmpty && part != '.')
+        .toList();
+    if (parts.any((part) => part == '..')) return '';
+    return parts.join('/');
+  }
+
+  Future<void> _openLazyDirectory(
+    String absolutePath, {
+    required int requestId,
+    SubtitleLibraryDiagnostics? diagnostics,
+    bool reset = true,
+    bool append = false,
+  }) async {
+    final pageRequestId = ++_pageRequestSeq;
+    if (!mounted || requestId != _loadSeq) return;
+    final root = _rootPath ??
+        (await SubtitleLibraryService.getSubtitleLibraryDirectory()).path;
+    _rootPath = root;
+    final relativeDir = _relativeLibraryPath(absolutePath);
+
+    if (!append) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+        _loadMoreError = null;
+        _progressText = '正在读取当前目录…';
+        _currentPath = absolutePath;
+        _lazyRelativeDir = relativeDir;
+        _lazyLibraryMode = true;
+        _serverSearchMode = false;
+        _pageOffset = 0;
+        _hasMore = false;
+        _searchOffset = 0;
+        _hasMoreSearch = false;
+      });
+    } else {
+      setState(() {
+        _loadingMore = true;
+        _loadMoreError = null;
+      });
+    }
+
+    try {
+      final page = await SubtitleLibraryService.getDirectoryPage(
+        relativeDir: relativeDir,
+        limit: _pageSize,
+        offset: append ? _pageOffset : 0,
+      );
+      if (!mounted ||
+          requestId != _loadSeq ||
+          pageRequestId != _pageRequestSeq) {
+        return;
+      }
+
+      final nextOffset = (append ? _pageOffset : 0) + page.items.length;
+      final nextDiagnostics = (diagnostics ?? _diagnostics)?.copyWith(
+        currentDirectory: page.relativeDir,
+        pageOffset: nextOffset,
+        pageSize: page.limit,
+        hasMore: page.hasMore,
+        paginationMode: 'SQL 分页：当前目录直接子项',
+      );
+      setState(() {
+        if (append) {
+          _files.addAll(page.items);
+        } else {
+          _files = page.items;
+        }
+        _rootPath = page.rootPath;
+        _currentPath = absolutePath;
+        _lazyRelativeDir = page.relativeDir;
+        _pageSize = page.limit;
+        _pageOffset = nextOffset;
+        _hasMore = page.hasMore;
+        _isLoading = false;
+        _loadingMore = false;
+        _progressText = null;
+        _largeLibraryDegraded = false;
+        _diagnostics = nextDiagnostics;
+        if (!append) {
+          _selectedPaths.clear();
+          _isSelectionMode = false;
+        }
+      });
+      unawaited(_detectVisibleSources(requestId, page.items));
+    } on SubtitleLibraryLoadCancelledException {
+      return;
+    } catch (error, stack) {
+      await SubtitleLibraryErrorLogger.instance.log(
+        error,
+        stack,
+        context: 'subtitle_library_directory_page',
+        diagnostics: (diagnostics ?? _diagnostics)?.toLogMap(),
+      );
+      if (!mounted ||
+          requestId != _loadSeq ||
+          pageRequestId != _pageRequestSeq) {
+        return;
+      }
+      setState(() {
+        _isLoading = false;
+        _loadingMore = false;
+        _progressText = null;
+        if (append) {
+          _loadMoreError = error;
+        } else {
+          _largeLibraryDegraded = true;
+          _errorMessage = '当前目录分页加载失败，字幕索引仍保留。可复制诊断信息后重试。';
+          _lastError = SubtitleLibraryLargeLibraryProtection(
+            rowCount: diagnostics?.fileCount,
+            workCount: diagnostics?.workCount,
+            databaseBytes: diagnostics?.databaseBytes,
+            lazyArchiveDirectoryExists: diagnostics?.archiveDirectoryExists,
+            lazyArchiveFileCount: diagnostics?.archiveFileCount,
+            currentDirectory: relativeDir,
+            pageOffset: _pageOffset,
+            pageSize: _pageSize,
+            cause: error,
+          );
+          _lastStack = stack;
+          _diagnostics = diagnostics ?? _diagnostics;
+        }
+      });
+    }
+  }
+
+  Future<void> _loadMoreCurrent() async {
+    if (_isSearching) {
+      await _loadMoreSearch();
+      return;
+    }
+    if (!_lazyLibraryMode ||
+        _loadingMore ||
+        !_hasMore ||
+        _loadMoreError != null) {
+      return;
+    }
+    await _openLazyDirectory(
+      _currentPath,
+      requestId: _loadSeq,
+      diagnostics: _diagnostics,
+      append: true,
+    );
+  }
+
+  Future<void> _startServerSearch(String rawQuery) async {
+    final query = rawQuery.trim();
+    final requestId = _loadSeq;
+    final pageRequestId = ++_pageRequestSeq;
+    if (!mounted || requestId != _loadSeq) return;
+
+    if (query.isEmpty) {
+      await _exitServerSearch();
+      return;
+    }
+
+    setState(() {
+      _isSearching = true;
+      _serverSearchMode = true;
+      _activeSearchQuery = query;
+      _searchOffset = 0;
+      _hasMoreSearch = false;
+      _loadMoreError = null;
+      _files = const [];
+      _isLoading = true;
+      _progressText = '正在搜索字幕索引…';
+    });
+
+    try {
+      final items = await SubtitleLibraryService.searchLibraryFilesPage(
+        query: query,
+        limit: _pageSize,
+        offset: 0,
+      );
+      if (!mounted ||
+          requestId != _loadSeq ||
+          pageRequestId != _pageRequestSeq) {
+        return;
+      }
+      setState(() {
+        _files = items;
+        _searchOffset = items.length;
+        _hasMoreSearch = items.length == _pageSize;
+        _isLoading = false;
+        _progressText = null;
+        _diagnostics = _diagnostics?.copyWith(
+          currentDirectory: _lazyRelativeDir,
+          pageOffset: _searchOffset,
+          pageSize: _pageSize,
+          hasMore: _hasMoreSearch,
+          paginationMode: 'SQL 搜索分页：文件名/相对路径',
+        );
+      });
+      unawaited(_detectVisibleSources(requestId, items));
+    } catch (error, stack) {
+      await SubtitleLibraryErrorLogger.instance.log(
+        error,
+        stack,
+        context: 'subtitle_library_search_page',
+        diagnostics: _diagnostics?.toLogMap(),
+      );
+      if (!mounted ||
+          requestId != _loadSeq ||
+          pageRequestId != _pageRequestSeq) {
+        return;
+      }
+      setState(() {
+        _isLoading = false;
+        _progressText = null;
+        _errorMessage = '搜索失败，可复制诊断信息后重试。';
+        _lastError = error;
+        _lastStack = stack;
+      });
+    }
+  }
+
+  Future<void> _loadMoreSearch() async {
+    if (!_serverSearchMode ||
+        _loadingMore ||
+        !_hasMoreSearch ||
+        _loadMoreError != null ||
+        _activeSearchQuery.isEmpty) {
+      return;
+    }
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = null;
+    });
+    try {
+      final items = await SubtitleLibraryService.searchLibraryFilesPage(
+        query: _activeSearchQuery,
+        limit: _pageSize,
+        offset: _searchOffset,
+      );
+      if (!mounted) return;
+      setState(() {
+        _files.addAll(items);
+        _searchOffset += items.length;
+        _hasMoreSearch = items.length == _pageSize;
+        _loadingMore = false;
+      });
+      unawaited(_detectVisibleSources(_loadSeq, items));
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingMore = false;
+        _loadMoreError = error;
+      });
+    }
+  }
+
+  Future<void> _exitServerSearch() async {
+    if (!_lazyLibraryMode) {
+      setState(() {
+        _isSearching = false;
+        _serverSearchMode = false;
+        _searchQuery = '';
+        _activeSearchQuery = '';
+        _searchController.clear();
+      });
+      return;
+    }
+    setState(() {
+      _isSearching = false;
+      _serverSearchMode = false;
+      _searchQuery = '';
+      _activeSearchQuery = '';
+      _searchController.clear();
+      _files = const [];
+    });
+    await _openLazyDirectory(
+      _currentPath,
+      requestId: _loadSeq,
+      diagnostics: _diagnostics,
+      reset: true,
+    );
+  }
+
+  Future<void> _onSearchChanged(String value) async {
+    setState(() => _searchQuery = value);
+    if (!_lazyLibraryMode) return;
+    _searchDebounce?.cancel();
+    final query = value.trim();
+    if (query.isEmpty) {
+      _searchDebounce = Timer(const Duration(milliseconds: 180), _exitServerSearch);
+      return;
+    }
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 280),
+      () => _startServerSearch(query),
+    );
   }
 
   Future<void> _refreshDiagnostics() async {
@@ -531,10 +877,14 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     if (_isLoading) return null;
 
     if (_largeLibraryDegraded && _errorMessage == null) {
+      final protection = _lastError is SubtitleLibraryLargeLibraryProtection
+          ? _lastError as SubtitleLibraryLargeLibraryProtection
+          : null;
       return SubtitleLibraryErrorPanel(
         isWarning: true,
-        title: '字幕库较大，已先停止整库整理',
-        message: '为避免页面卡死，当前没有一次性构建完整文件树。可先复制诊断信息，或在确认设备性能后尝试分块整理；这不是完整分页浏览。',
+        title: '字幕库较大，已停止一次性建树',
+        message: protection?.toString() ??
+            '记录数超过阈值，已停止一次性建树；当前可复制诊断信息，或在确认设备性能后手动尝试完整整理。',
         diagnostics: _diagnostics,
         diagnosticsLoading: _diagnosticsLoading,
         diagnosticsError: _diagnosticsError,
@@ -568,12 +918,15 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     return null;
   }
 
-  Future<void> _detectVisibleSources(int requestId) async {
+  Future<void> _detectVisibleSources(
+    int requestId, [
+    List<Map<String, dynamic>>? targetItems,
+  ]) async {
     if (!mounted || requestId != _loadSeq || _files.isEmpty) return;
-    final current = _getCurrentFiles();
+    final current = targetItems ?? _getCurrentFiles();
     final files = current
         .where((item) => item['type'] != 'folder')
-        .take(100)
+        .take(_pageSize)
         .toList();
     if (files.isEmpty) return;
 
@@ -1424,7 +1777,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                     : null,
                 onCancelLoad: _cancelLoad,
                 child: SubtitleLibraryFileList(
-                  items: _isSearching
+                  items: (_isSearching && !_serverSearchMode)
                       ? _filterFiles(_files, _searchQuery)
                       : _getCurrentFiles(),
                   selectedPaths: _selectedPaths,
@@ -1435,6 +1788,10 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                     child: _buildBreadcrumbs(),
                   ),
                   onRefresh: () => _loadFiles(forceRefresh: true),
+                  onLoadMore: _loadMoreCurrent,
+                  hasMore: _isSearching ? _hasMoreSearch : _hasMore,
+                  isLoadingMore: _loadingMore,
+                  loadMoreError: _loadMoreError,
                   onSelectionToggle: _toggleItemSelection,
                   onFolderTap: _navigateTo,
                   onPreviewFile: _previewFile,
@@ -1548,6 +1905,15 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   }
 
   void _navigateTo(String path) {
+    if (_lazyLibraryMode) {
+      unawaited(_openLazyDirectory(
+        path,
+        requestId: _loadSeq,
+        diagnostics: _diagnostics,
+        reset: true,
+      ));
+      return;
+    }
     setState(() {
       _currentPath = path;
       _isSearching = false;
@@ -1566,6 +1932,16 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     // Ensure we don't go above root
     if (parent.path.length < _rootPath!.length) return;
 
+    if (_lazyLibraryMode) {
+      unawaited(_openLazyDirectory(
+        parent.path,
+        requestId: _loadSeq,
+        diagnostics: _diagnostics,
+        reset: true,
+      ));
+      return;
+    }
+
     setState(() {
       _currentPath = parent.path;
       _selectedPaths.clear();
@@ -1574,6 +1950,8 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   }
 
   List<Map<String, dynamic>> _getCurrentFiles() {
+    // 分页模式下 _files 始终是当前目录页或当前搜索页，不能再用旧树查找。
+    if (_lazyLibraryMode) return _files;
     return SubtitleLibraryTree.currentFiles(
       files: _files,
       currentPath: _currentPath,
@@ -1605,24 +1983,9 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
           _isSearching = true;
         });
       },
-      onCloseSearch: () {
-        setState(() {
-          _isSearching = false;
-          _searchQuery = '';
-          _searchController.clear();
-        });
-      },
-      onSearchChanged: (value) {
-        setState(() {
-          _searchQuery = value;
-        });
-      },
-      onClearSearch: () {
-        setState(() {
-          _searchQuery = '';
-          _searchController.clear();
-        });
-      },
+      onCloseSearch: () => _exitServerSearch(),
+      onSearchChanged: _onSearchChanged,
+      onClearSearch: () => _onSearchChanged(''),
       onStartSelection: _toggleSelectionMode,
       onShowGuide: _showLibraryInfoDialog,
       onNavigateTo: _navigateTo,
@@ -1685,20 +2048,14 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
             FloatingToolbarIconButton(
               icon: Icons.arrow_back,
               tooltip: S.of(context).close,
-              onPressed: () {
-                setState(() {
-                  _isSearching = false;
-                  _searchQuery = '';
-                  _searchController.clear();
-                });
-              },
+              onPressed: () => _exitServerSearch(),
             ),
             SizedBox(
               width: 160,
               child: TextField(
                 controller: _searchController,
                 autofocus: true,
-                onChanged: (value) => setState(() => _searchQuery = value),
+                onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: S.of(context).searchSubtitles,
                   border: InputBorder.none,
@@ -1709,7 +2066,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                           icon: const Icon(Icons.clear, size: 18),
                           onPressed: () {
                             _searchController.clear();
-                            setState(() => _searchQuery = '');
+                            unawaited(_onSearchChanged(''));
                           },
                         ),
                 ),

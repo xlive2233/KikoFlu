@@ -484,6 +484,127 @@ class SubtitleDatabase {
       'THEN 1 ELSE 0 END AS has_lazy, '
       'CASE WHEN content IS NOT NULL THEN 1 ELSE 0 END AS has_content';
 
+  /// 分页读取某个目录的直接子项（文件夹/文件）。
+  ///
+  /// 目录前缀命中 relative_path 的 UNIQUE 索引；SQL 内只做当前层级的
+  /// 名称聚合，不读取 content BLOB，也不把整个字幕库载入内存。
+  Future<SubtitleLibraryDirectoryQueryResult> getDirectoryChildren({
+    required String relativeDir,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final db = await database;
+    final dir = relativeDir.replaceAll('\\', '/').trim();
+    final prefix = dir.isEmpty ? '' : '$dir/';
+    final lowerBound = prefix;
+    final upperBound = dir.isEmpty ? null : '${dir}0';
+    final suffixLengthExpr = dir.isEmpty
+        ? 'relative_path'
+        : 'substr(relative_path, length(?) + 2)';
+
+    final rows = await db.rawQuery(
+      '''
+      WITH matched AS (
+        SELECT *,
+          $suffixLengthExpr AS suffix
+        FROM subtitle_files
+        WHERE (? = '' OR relative_path >= ?)
+          AND (? = '' OR relative_path < ?)
+      ),
+      grouped AS (
+        SELECT
+          CASE
+            WHEN instr(suffix, '/') > 0
+              THEN substr(suffix, 1, instr(suffix, '/') - 1)
+            ELSE suffix
+          END AS child_name,
+          CASE WHEN instr(suffix, '/') > 0 THEN 1 ELSE 0 END AS is_folder,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN id END) AS id,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN file_name END) AS file_name,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN relative_path END)
+              AS relative_path,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN category END) AS category,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN work_id END) AS work_id,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN file_size END) AS file_size,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN modified_at END)
+              AS modified_at,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN normalized_name END)
+              AS normalized_name,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN created_at END)
+              AS created_at,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_key END)
+              AS archive_key,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_entry END)
+              AS archive_entry,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_entry_index END)
+              AS archive_entry_index,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_offset END)
+              AS archive_offset,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_compressed_size END)
+              AS archive_compressed_size,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_uncompressed_size END)
+              AS archive_uncompressed_size,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_crc32 END)
+              AS archive_crc32,
+          MAX(CASE WHEN instr(suffix, '/') = 0 THEN archive_method END)
+              AS archive_method,
+          MAX(
+            CASE WHEN instr(suffix, '/') = 0 AND
+              (content IS NOT NULL OR archive_key IS NOT NULL)
+              THEN 1 ELSE 0 END
+          ) AS has_lazy,
+          MAX(
+            CASE WHEN instr(suffix, '/') = 0 AND content IS NOT NULL
+              THEN 1 ELSE 0 END
+          ) AS has_content
+        FROM matched
+        WHERE suffix <> ''
+        GROUP BY child_name
+      )
+      SELECT *
+      FROM grouped
+      ORDER BY is_folder DESC, child_name ASC
+      LIMIT ? OFFSET ?
+      ''',
+      [
+        // 注意：SQL 文本中 length(?) 位于 WHERE 占位符之前，参数顺序必须一致。
+        if (dir.isNotEmpty) dir,
+        dir,
+        lowerBound,
+        dir,
+        upperBound,
+        limit,
+        offset,
+      ],
+    );
+    return SubtitleLibraryDirectoryQueryResult(rows: rows);
+  }
+
+  /// 搜索分页：只查询匹配文件名/相对路径的当前页，不先加载全量元数据。
+  Future<List<Map<String, dynamic>>> searchFilesPage({
+    required String query,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final db = await database;
+    final escaped = query
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
+    final like = '%$escaped%';
+    return db.rawQuery(
+      '''
+      SELECT $_metadataColumns
+      FROM subtitle_files
+      WHERE file_name LIKE ? ESCAPE '\\'
+         OR relative_path LIKE ? ESCAPE '\\'
+      ORDER BY relative_path
+      LIMIT ? OFFSET ?
+      ''',
+      [like, like, limit, offset],
+    );
+  }
+
   /// 获取所有文件记录（不加载 BLOB 内容，列表/树/导出只读元数据）。
   Future<List<Map<String, dynamic>>> getAllFiles() async {
     final db = await database;
@@ -686,4 +807,12 @@ class SubtitleLibraryStatistics {
   final int totalFiles;
   final int totalWorks;
   final int totalSize;
+}
+
+
+/// SQL 直接子项查询的原始结果；转换为 UI 节点由服务层完成。
+class SubtitleLibraryDirectoryQueryResult {
+  const SubtitleLibraryDirectoryQueryResult({required this.rows});
+
+  final List<Map<String, dynamic>> rows;
 }
