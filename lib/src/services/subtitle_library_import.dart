@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
@@ -22,10 +23,9 @@ class SubtitleLibraryImport {
   int errors = 0;
   int _nestedExpanded = 0;
   int _lastProgressReported = 0;
-  final Stopwatch _progressWatch = Stopwatch()..start();
+  Timer? _progressTimer;
 
-  static const int _progressMinItems = 25;
-  static const int _progressMinIntervalMs = 100;
+  static const Duration _progressInterval = Duration(milliseconds: 120);
 
   final _directories = <String, String>{};
   final _used = <String>{};
@@ -70,11 +70,13 @@ class SubtitleLibraryImport {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
   }) async {
     final batch = await storage.beginImportBatch();
+    _startProgressTimer();
     try {
       await _folder(source, batch, legacy);
       await batch.finish();
-      _reportFinalProgress();
+      _finishProgress();
     } catch (_) {
+      _stopProgressTimer();
       await batch.abort();
       rethrow;
     }
@@ -146,6 +148,7 @@ class SubtitleLibraryImport {
     List<String> prefix = const [],
   }) async {
     final batch = await storage.beginImportBatch();
+    _startProgressTimer();
     try {
       final bytes = input.toUint8List();
       final archiveKey = await batch.storeArchiveBytes(bytes);
@@ -158,8 +161,9 @@ class SubtitleLibraryImport {
         prefix: prefix,
       );
       await batch.finish();
-      _reportFinalProgress();
+      _finishProgress();
     } catch (_) {
+      _stopProgressTimer();
       await batch.abort();
       rethrow;
     }
@@ -174,6 +178,7 @@ class SubtitleLibraryImport {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
   }) async {
     final batch = await storage.beginImportBatch();
+    _startProgressTimer();
     try {
       final archiveKey = await batch.storeArchiveFile(storage.fs.file(path));
       await _importArchiveKey(
@@ -185,8 +190,9 @@ class SubtitleLibraryImport {
         prefix: const [],
       );
       await batch.finish();
-      _reportFinalProgress();
+      _finishProgress();
     } catch (_) {
+      _stopProgressTimer();
       await batch.abort();
       rethrow;
     }
@@ -290,20 +296,25 @@ class SubtitleLibraryImport {
 
   void _progress() {
     imported++;
+  }
+
+  void _startProgressTimer() {
+    _stopProgressTimer();
     if (onProgress == null) return;
-    if (imported - _lastProgressReported < _progressMinItems) return;
-    if (_progressWatch.elapsedMilliseconds < _progressMinIntervalMs) return;
+    _progressTimer = Timer.periodic(_progressInterval, (_) => _reportProgress());
+  }
+
+  void _stopProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+  }
+
+  void _finishProgress() {
+    _stopProgressTimer();
     _reportProgress();
   }
 
   void _reportProgress() {
-    if (onProgress == null || imported == _lastProgressReported) return;
-    _lastProgressReported = imported;
-    _progressWatch.reset();
-    onProgress!(imported);
-  }
-
-  void _reportFinalProgress() {
     if (onProgress == null || imported == _lastProgressReported) return;
     _lastProgressReported = imported;
     onProgress!(imported);
