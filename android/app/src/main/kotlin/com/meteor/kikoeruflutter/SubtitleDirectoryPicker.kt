@@ -7,16 +7,13 @@ import android.provider.DocumentsContract
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
+import org.json.JSONObject
 
 class SubtitleDirectoryPicker(
     private val activity: Activity,
@@ -27,6 +24,7 @@ class SubtitleDirectoryPicker(
         const val REQUEST_CODE = 0x5344
         private const val TEMP_DIRECTORY_PREFIX = "subtitle_import_"
         private const val MAX_SUBTITLE_ENTRY_BYTES = 64L * 1024L * 1024L
+        private const val MAX_ARCHIVE_ENTRY_BYTES = 2L * 1024L * 1024L * 1024L
         private const val COPY_BUFFER_BYTES = 32 * 1024
     }
 
@@ -40,9 +38,9 @@ class SubtitleDirectoryPicker(
         val entryPrefix: String
     )
 
-    private data class ArchiveResult(
+    private data class ManifestResult(
         val root: File,
-        val archive: File,
+        val manifest: File,
         val archiveName: String,
         val skippedCount: Int,
         val errorCount: Int
@@ -50,6 +48,8 @@ class SubtitleDirectoryPicker(
 
     private val channel = MethodChannel(messenger, CHANNEL_NAME)
     private val temporaryRoots = mutableMapOf<String, File>()
+    private val manifestCache = LinkedHashMap<String, Map<String, Uri>>(2, 0.75f, true)
+    private val manifestCacheLock = Any()
     private var pendingRequest: PendingRequest? = null
 
     init {
@@ -60,6 +60,8 @@ class SubtitleDirectoryPicker(
         when (call.method) {
             "pickDirectory" -> pickDirectory(call, result)
             "releaseDirectory" -> releaseDirectory(call, result)
+            "readSafEntry" -> readSafEntry(call, result)
+            "copySafEntry" -> copySafEntry(call, result)
             else -> result.notImplemented()
         }
     }
@@ -84,6 +86,7 @@ class SubtitleDirectoryPicker(
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
 
         try {
@@ -105,21 +108,30 @@ class SubtitleDirectoryPicker(
             return true
         }
 
+        try {
+            activity.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // 某些文件管理器不支持持久授权，仍可按本次会话授权读取。
+        }
+
         Thread({
             try {
-                val archiveResult = archiveTreeToCache(treeUri, request.allowedExtensions)
+                val manifestResult = scanTreeToManifest(treeUri, request.allowedExtensions)
                 val token = UUID.randomUUID().toString()
                 activity.runOnUiThread {
-                    temporaryRoots[token] = archiveResult.root
+                    temporaryRoots[token] = manifestResult.root
                     pendingRequest = null
                     request.result.success(
                         mapOf(
-                            "path" to archiveResult.archive.path,
+                            "path" to manifestResult.manifest.path,
                             "token" to token,
-                            "archive" to true,
-                            "archiveName" to archiveResult.archiveName,
-                            "skippedCount" to archiveResult.skippedCount,
-                            "errorCount" to archiveResult.errorCount
+                            "manifest" to true,
+                            "archiveName" to manifestResult.archiveName,
+                            "skippedCount" to manifestResult.skippedCount,
+                            "errorCount" to manifestResult.errorCount
                         )
                     )
                 }
@@ -129,7 +141,7 @@ class SubtitleDirectoryPicker(
                     request.result.error("directory_read_failed", error.message, null)
                 }
             }
-        }, "subtitle-directory-archive").start()
+        }, "subtitle-directory-scan").start()
 
         return true
     }
@@ -159,15 +171,16 @@ class SubtitleDirectoryPicker(
         }, "subtitle-directory-cleanup").start()
     }
 
-    private fun archiveTreeToCache(
+    /// 只遍历 SAF 目录元数据并流式写 JSON 索引，不读取任何字幕内容、不重打包 ZIP。
+    private fun scanTreeToManifest(
         treeUri: Uri,
         allowedExtensions: Set<String>
-    ): ArchiveResult {
+    ): ManifestResult {
         val tempRoot = File(activity.cacheDir, "$TEMP_DIRECTORY_PREFIX${UUID.randomUUID()}")
         if (!tempRoot.mkdirs()) {
             throw IOException("Unable to create the subtitle import cache directory.")
         }
-        val archiveFile = File(tempRoot, "subtitle_import.zip")
+        val manifestFile = File(tempRoot, "manifest.json")
 
         try {
             val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -180,10 +193,15 @@ class SubtitleDirectoryPicker(
 
             var skippedCount = 0
             var errorCount = 0
+            var entryCount = 0
             val pendingDirectories = ArrayDeque<PendingDirectory>()
             pendingDirectories.add(PendingDirectory(rootDocumentUri, selectedName))
 
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(archiveFile))).use { target ->
+            FileOutputStream(manifestFile).bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write("{\"version\":1,\"rootName\":")
+                writer.write(JSONObject.quote(selectedName))
+                writer.write(",\"entries\":[")
+                var firstEntry = true
                 while (pendingDirectories.isNotEmpty()) {
                     val pendingDirectory = pendingDirectories.removeFirst()
                     val documentId = DocumentsContract.getDocumentId(pendingDirectory.uri)
@@ -197,7 +215,9 @@ class SubtitleDirectoryPicker(
                         arrayOf(
                             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                            DocumentsContract.Document.COLUMN_MIME_TYPE
+                            DocumentsContract.Document.COLUMN_MIME_TYPE,
+                            DocumentsContract.Document.COLUMN_SIZE,
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED
                         ),
                         null,
                         null,
@@ -211,6 +231,12 @@ class SubtitleDirectoryPicker(
                         )
                         val mimeTypeColumn = cursor.getColumnIndexOrThrow(
                             DocumentsContract.Document.COLUMN_MIME_TYPE
+                        )
+                        val sizeColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_SIZE
+                        )
+                        val modifiedColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED
                         )
 
                         while (cursor.moveToNext()) {
@@ -239,25 +265,53 @@ class SubtitleDirectoryPicker(
                                 continue
                             }
 
-                            val bytes = try {
-                                readEntryBytes(childUri, rawName)
-                            } catch (error: Exception) {
+                            val size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) {
+                                cursor.getLong(sizeColumn)
+                            } else {
+                                0L
+                            }
+                            val modified = if (modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)) {
+                                cursor.getLong(modifiedColumn)
+                            } else {
+                                0L
+                            }
+                            val maxBytes = if (extension == "zip") {
+                                MAX_ARCHIVE_ENTRY_BYTES
+                            } else {
+                                MAX_SUBTITLE_ENTRY_BYTES
+                            }
+                            if (size > maxBytes) {
                                 errorCount++
-                                null
+                                continue
                             }
-                            if (bytes != null) {
-                                target.putNextEntry(ZipEntry(entryName))
-                                target.write(bytes)
-                                target.closeEntry()
-                            }
+
+                            if (!firstEntry) writer.write(",")
+                            firstEntry = false
+                            writer.write("{\"path\":")
+                            writer.write(JSONObject.quote(entryName))
+                            writer.write(",\"size\":")
+                            writer.write(size.toString())
+                            writer.write(",\"modified\":")
+                            writer.write(modified.toString())
+                            writer.write(",\"uri\":")
+                            writer.write(JSONObject.quote(childUri.toString()))
+                            writer.write("}")
+                            entryCount++
                         }
                     } ?: throw IOException("Unable to read the selected directory.")
                 }
+                writer.write("],\"skippedCount\":")
+                writer.write(skippedCount.toString())
+                writer.write(",\"errorCount\":")
+                writer.write(errorCount.toString())
+                writer.write(",\"entryCount\":")
+                writer.write(entryCount.toString())
+                writer.write("}")
             }
 
-            return ArchiveResult(
+            return ManifestResult(
                 root = tempRoot,
-                archive = archiveFile,
+                manifest = manifestFile,
                 archiveName = selectedName,
                 skippedCount = skippedCount,
                 errorCount = errorCount
@@ -268,12 +322,119 @@ class SubtitleDirectoryPicker(
         }
     }
 
+    private fun readSafEntry(call: MethodCall, result: MethodChannel.Result) {
+        val manifestPath = call.argument<String>("manifestPath")
+        val entry = call.argument<String>("entry")
+        if (manifestPath.isNullOrEmpty() || entry.isNullOrEmpty()) {
+            result.error("invalid_arguments", "manifestPath and entry are required.", null)
+            return
+        }
+        Thread({
+            try {
+                val entries = loadManifestEntries(manifestPath)
+                val uri = entries[entry]
+                    ?: throw IOException("Subtitle entry is missing from manifest: $entry")
+                val bytes = readEntryBytes(uri, entry)
+                activity.runOnUiThread { result.success(bytes) }
+            } catch (error: Exception) {
+                activity.runOnUiThread {
+                    result.error("subtitle_read_failed", error.message, null)
+                }
+            }
+        }, "subtitle-saf-read").start()
+    }
+
+    private fun copySafEntry(call: MethodCall, result: MethodChannel.Result) {
+        val manifestPath = call.argument<String>("manifestPath")
+        val entry = call.argument<String>("entry")
+        val destinationPath = call.argument<String>("destinationPath")
+        if (manifestPath.isNullOrEmpty() || entry.isNullOrEmpty() || destinationPath.isNullOrEmpty()) {
+            result.error(
+                "invalid_arguments",
+                "manifestPath, entry and destinationPath are required.",
+                null
+            )
+            return
+        }
+        Thread({
+            var destination: File? = null
+            try {
+                val canonicalDestination = File(destinationPath).canonicalFile
+                val allowedRoot = activity.filesDir.canonicalFile
+                if (!canonicalDestination.path.startsWith(allowedRoot.path + File.separator)) {
+                    throw IOException("Destination is outside the app files directory.")
+                }
+                val entries = loadManifestEntries(manifestPath)
+                val uri = entries[entry]
+                    ?: throw IOException("Subtitle entry is missing from manifest: $entry")
+                destination = canonicalDestination
+                destination.parentFile?.mkdirs()
+                val input = activity.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Unable to open: $entry")
+                input.use { source ->
+                    FileOutputStream(destination).use { output ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        var total = 0L
+                        while (true) {
+                            val read = source.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_ARCHIVE_ENTRY_BYTES) {
+                                throw IOException("Subtitle archive exceeds size limit: $entry")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                val copied = destination
+                activity.runOnUiThread { result.success(copied.length()) }
+            } catch (error: Exception) {
+                try {
+                    destination?.delete()
+                } catch (_: Exception) {
+                }
+                activity.runOnUiThread {
+                    result.error("subtitle_copy_failed", error.message, null)
+                }
+            }
+        }, "subtitle-saf-copy").start()
+    }
+
+    private fun loadManifestEntries(manifestPath: String): Map<String, Uri> {
+        synchronized(manifestCacheLock) {
+            manifestCache[manifestPath]?.let { return it }
+        }
+        val root = JSONObject(File(manifestPath).readText(Charsets.UTF_8))
+        val array = root.optJSONArray("entries") ?: throw IOException("Invalid manifest.")
+        val entries = HashMap<String, Uri>(array.length() * 2)
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val path = item.optString("path")
+            val uri = item.optString("uri")
+            if (path.isNotEmpty() && uri.isNotEmpty()) {
+                entries[path] = Uri.parse(uri)
+            }
+        }
+        synchronized(manifestCacheLock) {
+            manifestCache[manifestPath] = entries
+            if (manifestCache.size > 2) {
+                val iterator = manifestCache.entries.iterator()
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                }
+            }
+        }
+        return entries
+    }
+
     private fun readEntryBytes(uri: Uri, name: String): ByteArray {
         val input = activity.contentResolver.openInputStream(uri)
             ?: throw IOException("Unable to open: $name")
         input.use { source ->
             val buffer = ByteArray(COPY_BUFFER_BYTES)
-            val output = ByteArrayOutputStream()
+            val output = java.io.ByteArrayOutputStream()
             var total = 0L
             while (true) {
                 val read = source.read(buffer)
@@ -309,8 +470,6 @@ class SubtitleDirectoryPicker(
     }
 
     private fun sanitizeName(name: String): String {
-        // This is a SAF staging copy, not the library. Preserve raw Unicode
-        // and meaningful spaces; Dart applies the platform storage policy.
         val sanitized = name.map { character ->
             if (character == '/' || character == '\\' || character == '\u0000') {
                 "%%%04x".format(character.code)
@@ -344,5 +503,8 @@ class SubtitleDirectoryPicker(
     fun dispose() {
         channel.setMethodCallHandler(null)
         pendingRequest = null
+        synchronized(manifestCacheLock) {
+            manifestCache.clear()
+        }
     }
 }

@@ -4,6 +4,7 @@ import 'package:file/file.dart';
 
 import 'subtitle_database.dart';
 import 'subtitle_library_lazy_store.dart';
+import 'android_subtitle_directory_picker.dart';
 import 'subtitle_storage_path_policy.dart';
 
 class _DirectoryState {
@@ -369,9 +370,73 @@ class SubtitleLibraryImportBatch {
     return _absolute(relative);
   }
 
+  Future<String> addSafEntry(
+    String parent,
+    String rawFileName, {
+    required String archiveKey,
+    required String entryPath,
+    int size = 0,
+    int? entryIndex,
+    DateTime? modifiedAt,
+  }) async {
+    final state = _state(parent);
+    final allocation = _allocateFile(state, parent, rawFileName);
+    final relative = allocation.relative;
+    if (allocation.overwrite) {
+      await _deletePhysicalIfPresent(relative);
+    }
+    _createdOrTouched.add(relative);
+    if (!allocation.overwrite) {
+      _recordEntry(state, relative.split('/').last, directory: false);
+    }
+    _dbPaths.add(relative);
+    await _queue(
+      _record(
+        relative,
+        rawFileName,
+        size,
+        modifiedAt: modifiedAt,
+        updateExisting: allocation.overwrite,
+        archiveKey: archiveKey,
+        archiveEntry: entryPath,
+        archiveEntryIndex: entryIndex,
+        archiveUncompressedSize: size,
+      ),
+    );
+    return _absolute(relative);
+  }
+
+  Future<String> storeSafZipEntry({
+    required String manifestPath,
+    required String entryPath,
+  }) async {
+    await lazyStore.prepareArchiveDirectory();
+    final key = lazyStore.newArchiveKey();
+    final destinationPath = lazyStore.archivePath(key);
+    try {
+      final copied = await const AndroidSubtitleDirectoryPicker().copySafEntry(
+        manifestPath: manifestPath,
+        entry: entryPath,
+        destinationPath: destinationPath,
+      );
+      if (copied <= 0) {
+        throw const FormatException('SAF 压缩包为空或复制失败');
+      }
+      return key;
+    } catch (_) {
+      try {
+        await fs.file(destinationPath).delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
   Future<String> storeArchiveFile(File source) => lazyStore.storeFile(source);
+  Future<String> adoptArchiveFile(File source) => lazyStore.adoptFile(source);
   Future<String> storeArchiveBytes(List<int> bytes) =>
       lazyStore.storeBytes(bytes);
+  Future<String> storeSafManifest(List<int> bytes) =>
+      lazyStore.storeSafManifest(bytes);
 
   // 兼容旧调用名。
   Future<String> writeSubtitle(

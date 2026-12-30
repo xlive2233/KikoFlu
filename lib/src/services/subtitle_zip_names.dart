@@ -52,7 +52,9 @@ class SubtitleZipNames {
             legacy == SubtitleZipLegacyEncoding.shiftJis) {
           final japanese = legacy == SubtitleZipLegacyEncoding.shiftJis;
           name = japanese ? shiftJis.decode(raw) : gbk_bytes.decode(raw);
-          final encoded = japanese ? shiftJis.encode(name) : gbk_bytes.encode(name);
+          final encoded = japanese
+              ? shiftJis.encode(name)
+              : gbk_bytes.encode(name);
           if (encoded.length != raw.length ||
               List.generate(
                 raw.length,
@@ -101,6 +103,7 @@ class SubtitleZipNames {
     InputStreamBase input, {
     int depth = 0,
     List<int>? budget,
+    bool inspectNested = true,
   }) {
     if (depth > 6) throw const FormatException('嵌套 ZIP 超过 6 层');
     final used = budget ?? [0];
@@ -116,7 +119,7 @@ class SubtitleZipNames {
           header.generalPurposeBitFlag,
           header.extraField,
         );
-        if (name.toLowerCase().endsWith('.zip')) {
+        if (inspectNested && name.toLowerCase().endsWith('.zip')) {
           if ((header.uncompressedSize ?? 0) > 64 * 1024 * 1024) {
             throw const FormatException('嵌套 ZIP 超过 64 MiB');
           }

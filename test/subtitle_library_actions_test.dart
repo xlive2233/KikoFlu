@@ -140,6 +140,39 @@ void main() {
       expect(await database.getAllFiles(), hasLength(1));
       final after = await SubtitleLibraryService.getSubtitleFiles();
       expect(LibraryStats.fromTree(after.files).totalFiles, 1);
+
+      // Second delete: returns after the instant directory rename, then the
+      // background isolate removes subtitle files and restores other files.
+      await write('已保存/keep.bin', [7, 7]);
+      await write('已保存/extra.lrc', [4, 4]);
+      final stopwatch = Stopwatch()..start();
+      await SubtitleLibraryService.deleteAllSubtitles();
+      stopwatch.stop();
+      expect(stopwatch.elapsedMilliseconds, lessThan(2000));
+      expect(await database.getAllFiles(), isEmpty);
+      final kept = File(p.join(root, '已保存', 'keep.bin'));
+      final removed = File(p.join(root, '已保存', 'extra.lrc'));
+      for (var i = 0; i < 50 && !await kept.exists(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(await kept.readAsBytes(), [7, 7]);
+      expect(await removed.exists(), isFalse);
+      for (
+        var i = 0;
+        i < 50 &&
+            await Directory(root)
+                .list(followLinks: false)
+                .any((e) => p.basename(e.path).startsWith('.kikoflu-trash-'));
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(
+        await Directory(root)
+            .list(followLinks: false)
+            .any((e) => p.basename(e.path).startsWith('.kikoflu-trash-')),
+        isFalse,
+      );
     },
   );
 }

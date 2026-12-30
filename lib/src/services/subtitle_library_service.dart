@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -197,8 +198,13 @@ class SubtitleLibraryService {
       records: records,
       temporaryRoot: temporary,
       fileName: 'KikoFlu_subtitles_$stamp.zip',
-      loadBlob: (relative) async =>
-          (await storage.database.getLazySource(relative))?.content,
+      loadBlob: (relative) async {
+        final source = await storage.database.getLazySource(relative);
+        if (source?.content != null) return source!.content;
+        return Uint8List.fromList(
+          await storage.readBytes(storage.absolute(relative)),
+        );
+      },
       onProgress: onProgress,
     );
   }
@@ -436,34 +442,11 @@ class SubtitleLibraryService {
     }
   }
 
-  static Future<bool> _folderNeedsLegacyChoice(String path) async {
-    final directory = Directory(path);
-    if (!await directory.exists()) return false;
-    await for (final entity in directory.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      if (entity is! File || p.extension(entity.path).toLowerCase() != '.zip') {
-        continue;
-      }
-      SubtitleZipInput? probe;
-      try {
-        probe = SubtitleZipInput(entity.path);
-        if (SubtitleZipNames.needsLegacyChoice(probe)) return true;
-      } catch (_) {
-        // 损坏压缩包留给正式导入逐条报错，不影响其他字幕。
-      } finally {
-        await probe?.close();
-      }
-    }
-    return false;
-  }
-
   static Future<bool> _archiveNeedsLegacyChoice(String path) async {
     SubtitleZipInput? probe;
     try {
       probe = SubtitleZipInput(path);
-      return SubtitleZipNames.needsLegacyChoice(probe);
+      return SubtitleZipNames.needsLegacyChoice(probe, inspectNested: false);
     } catch (_) {
       return false;
     } finally {
@@ -491,21 +474,39 @@ class SubtitleLibraryService {
       }
       final sourcePath = path;
       final isArchive = android?.isArchive == true;
+      final isManifest = android?.isManifest == true;
       var legacy = SubtitleZipLegacyEncoding.cp437;
-      final needsChoice = isArchive
-          ? await _archiveNeedsLegacyChoice(sourcePath)
-          : await _folderNeedsLegacyChoice(sourcePath);
-      if (needsChoice) {
-        if (selectLegacyEncoding != null) {
-          final chosen = await selectLegacyEncoding();
-          if (chosen == null) {
-            return const ImportResult(status: SubtitleImportStatus.cancelled);
+      if (isArchive) {
+        final needsChoice = await _archiveNeedsLegacyChoice(sourcePath);
+        if (needsChoice) {
+          if (selectLegacyEncoding != null) {
+            final chosen = await selectLegacyEncoding();
+            if (chosen == null) {
+              return const ImportResult(status: SubtitleImportStatus.cancelled);
+            }
+            legacy = chosen;
           }
-          legacy = chosen;
         }
       }
+      onProgress?.call(0);
       return await withStorage((s) async {
         final root = await Directory(s.rootPath).resolveSymbolicLinks();
+        if (isManifest) {
+          final source = await File(sourcePath).resolveSymbolicLinks();
+          if (p.equals(source, root) || p.isWithin(root, source)) {
+            return const ImportResult(
+              status: SubtitleImportStatus.invalidSource,
+            );
+          }
+          final importer = SubtitleLibraryImport(s, onProgress: onProgress);
+          await importer.safManifest(
+            sourcePath,
+            android?.archiveName ?? '',
+            errorCount: android?.errorCount ?? 0,
+          );
+          _cacheUpdateController.add(null);
+          return _result(importer.imported, importer.errors);
+        }
         if (isArchive) {
           final source = await File(sourcePath).resolveSymbolicLinks();
           if (p.equals(source, root) || p.isWithin(root, source)) {
@@ -575,11 +576,21 @@ class SubtitleLibraryService {
         if (p.equals(source, root) || p.isWithin(root, source)) {
           return const ImportResult(status: SubtitleImportStatus.invalidSource);
         }
+        var adoptSource = false;
+        if (Platform.isAndroid) {
+          try {
+            final temp = await getTemporaryDirectory();
+            adoptSource = p.isWithin(temp.path, path);
+          } catch (_) {
+            adoptSource = false;
+          }
+        }
         final importer = SubtitleLibraryImport(s, onProgress: onProgress);
         await importer.zipFile(
           path,
           p.basenameWithoutExtension(path),
           legacy: legacy,
+          adoptSource: adoptSource,
         );
         _cacheUpdateController.add(null);
         return _result(importer.imported, importer.errors);

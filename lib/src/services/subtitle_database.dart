@@ -111,13 +111,18 @@ class SubtitleLazySource {
   final int? archiveCrc32;
   final int? archiveMethod;
   bool get hasContent => content != null;
-  bool get hasArchive =>
-      archiveKey != null &&
-      archiveOffset != null &&
-      archiveCompressedSize != null &&
-      archiveUncompressedSize != null &&
-      archiveCrc32 != null &&
-      archiveMethod != null;
+  bool get hasArchive {
+    final key = archiveKey;
+    if (key == null) return false;
+    if (key.startsWith('saf:')) {
+      return archiveEntry != null && archiveEntry!.isNotEmpty;
+    }
+    return archiveOffset != null &&
+        archiveCompressedSize != null &&
+        archiveUncompressedSize != null &&
+        archiveCrc32 != null &&
+        archiveMethod != null;
+  }
 }
 
 class SubtitleDatabase {

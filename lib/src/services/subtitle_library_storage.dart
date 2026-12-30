@@ -15,6 +15,7 @@ import 'subtitle_library_import_batch.dart';
 import 'subtitle_library_lazy_store.dart';
 import 'subtitle_library_migrator.dart';
 import 'subtitle_library_rules.dart';
+import 'android_subtitle_directory_picker.dart';
 import 'subtitle_storage_path_policy.dart';
 
 /// All physical subtitle writes and reads pass this boundary. External picker
@@ -68,6 +69,9 @@ class SubtitleLibraryStorage {
             fs.path.join(rootPath, '.kikoflu-lock'),
           ).open(mode: io.FileMode.append);
           await lock.lock(io.FileLock.blockingExclusive);
+        }
+        if (fs is LocalFileSystem) {
+          _scheduleTrashCleanupOnFirstAccess(rootPath);
         }
         final first = await database.getMeta('migration_version') == null;
         if (first) await _importLegacyCache();
@@ -643,6 +647,28 @@ class SubtitleLibraryStorage {
         key == '..') {
       throw const SubtitleStoragePathException('字幕归档引用无效');
     }
+    if (key.startsWith('saf:')) {
+      final token = key.substring(4);
+      if (token.isEmpty ||
+          token.contains('/') ||
+          token.contains('\\') ||
+          token.contains('..')) {
+        throw const SubtitleStoragePathException('字幕 SAF 索引无效');
+      }
+      final manifestPath = lazyStore.safManifestPath(token);
+      if (await fs.type(manifestPath, followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const SubtitleStoragePathException('字幕来源索引缺失');
+      }
+      try {
+        return await const AndroidSubtitleDirectoryPicker().readSafEntry(
+          manifestPath: manifestPath,
+          entry: source.archiveEntry ?? relative,
+        );
+      } catch (_) {
+        throw const SubtitleStoragePathException('字幕来源文件夹已不可用');
+      }
+    }
     final archivePath = lazyStore.archivePath(key);
     final ref = LazyArchiveRef(
       archiveKey: key,
@@ -730,58 +756,67 @@ class SubtitleLibraryStorage {
         }
       });
 
-  /// 全部删除：先在单事务/单语句清空索引，再在后台 isolate 同步批量清理
-  /// 物理字幕文件、空目录和应用内惰性归档；保留非字幕文件、音频与
-  /// `.kikoflu-*` 标记，不阻塞 UI 事件循环。
+  /// 全部删除：单事务清空索引后将字幕顶层目录一次 rename 到同卷回收站，
+  /// 立即返回 UI；回收站由后台 isolate 清理，非字幕文件/音频/锁/标记保留。
   Future<int> deleteAll() => access(() async {
     final dbDeleted = await database.deleteAllFiles();
     await database.setMeta('path_dirty', '0');
-    int physicalDeleted;
     if (fs is LocalFileSystem) {
-      physicalDeleted = await _deleteAllFilesInIsolate(rootPath);
+      _moveSubtitleDirectoriesToTrashSync(rootPath);
+      _enqueueTrashCleanup(rootPath);
     } else {
-      physicalDeleted = await _deleteAllFilesWithFs();
-      await lazyStore.clear();
+      await _moveSubtitleDirectoriesToTrashWithFs();
+      await _cleanupTrashWithFs();
     }
-    return dbDeleted > physicalDeleted ? dbDeleted : physicalDeleted;
+    return dbDeleted;
   }, maintain: false);
 
-  Future<int> _deleteAllFilesWithFs() async {
-    final directories = <Directory>[];
-    var deleted = 0;
-    await for (final entry
-        in fs.directory(rootPath).list(recursive: true, followLinks: false)) {
-      final name = fs.path.basename(entry.path);
-      if (name.startsWith('.kikoflu-')) continue;
-      if (entry is Link) continue;
-      if (entry is Directory) {
-        directories.add(entry);
+  Future<void> _moveSubtitleDirectoriesToTrashWithFs() async {
+    if (await fs.type(rootPath, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
+    }
+    Directory? trash;
+    for (final name in _subtitleTopLevelDirectoryNames) {
+      final source = fs.directory(fs.path.join(rootPath, name));
+      if (await fs.type(source.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
         continue;
       }
-      if (entry is! File) continue;
-      if (!SubtitleLibraryRules.extensions.contains(
-        fs.path.extension(name).toLowerCase(),
-      )) {
-        continue;
+      trash ??= fs.directory(
+        fs.path.join(
+          rootPath,
+          '.kikoflu-trash-${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      if (await fs.type(trash.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        await trash.create(recursive: true);
       }
       try {
-        await entry.delete();
-        deleted++;
+        await source.rename(fs.path.join(trash.path, name));
       } catch (_) {
-        // 继续清理其他字幕。
+        // 单个顶层目录 rename 失败不阻塞索引清空，保留给后续清理。
       }
     }
-    directories.sort((a, b) => b.path.length.compareTo(a.path.length));
-    for (final directory in directories) {
+  }
+
+  Future<void> _cleanupTrashWithFs() async {
+    if (await fs.type(rootPath, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
+    }
+    await for (final entity
+        in fs.directory(rootPath).list(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final name = fs.path.basename(entity.path);
+      if (!name.startsWith('.kikoflu-trash-')) continue;
       try {
-        if (await directory.list(followLinks: false).isEmpty) {
-          await directory.delete();
-        }
+        await entity.delete(recursive: true);
       } catch (_) {
-        // 非空或仍在使用的目录保持原样。
+        // 清理失败下次启动/删除继续兜底。
       }
     }
-    return deleted;
   }
 
   Future<void> rename(String path, String name) => access(() async {
@@ -821,16 +856,98 @@ class SubtitleWriteCancelled implements Exception {
   const SubtitleWriteCancelled();
 }
 
-Future<int> _deleteAllFilesInIsolate(String rootPath) =>
-    Isolate.run(() => _deleteAllFilesSync(rootPath));
+const Set<String> _subtitleTopLevelDirectoryNames = {
+  SubtitleLibraryRules.parsedFolderName,
+  SubtitleLibraryRules.savedFolderName,
+  SubtitleLibraryRules.unknownFolderName,
+  lazyDirectoryName,
+};
 
-int _deleteAllFilesSync(String rootPath) {
+final Set<String> _trashCleanupChecked = <String>{};
+final Map<String, Future<void>> _trashCleanupQueues = <String, Future<void>>{};
+
+void _scheduleTrashCleanupOnFirstAccess(String rootPath) {
+  if (_trashCleanupChecked.add(rootPath)) {
+    _enqueueTrashCleanup(rootPath);
+  }
+}
+
+void _enqueueTrashCleanup(String rootPath) {
+  final previous = _trashCleanupQueues[rootPath] ?? Future<void>.value();
+  final next = previous.catchError((_) {}).then((_) async {
+    try {
+      await _cleanupTrashInBackground(rootPath);
+    } catch (_) {
+      // 后台清理失败不影响当前索引与界面，下次启动继续兜底。
+    }
+  });
+  _trashCleanupQueues[rootPath] = next;
+  unawaited(
+    next.whenComplete(() {
+      if (identical(_trashCleanupQueues[rootPath], next)) {
+        _trashCleanupQueues.remove(rootPath);
+      }
+    }),
+  );
+}
+
+Future<int> _cleanupTrashInBackground(String rootPath) =>
+    Isolate.run(() => _cleanupTrashDirsSync(rootPath));
+
+bool _moveSubtitleDirectoriesToTrashSync(String rootPath) {
+  final root = io.Directory(rootPath);
+  if (!root.existsSync()) return false;
+  io.Directory? trash;
+  var moved = false;
+  for (final name in _subtitleTopLevelDirectoryNames) {
+    final sourcePath = p.join(rootPath, name);
+    if (io.FileSystemEntity.typeSync(sourcePath, followLinks: false) !=
+        io.FileSystemEntityType.directory) {
+      continue;
+    }
+    try {
+      trash ??= io.Directory(
+        p.join(
+          rootPath,
+          '.kikoflu-trash-${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      if (!trash.existsSync()) trash.createSync(recursive: true);
+      io.Directory(sourcePath).renameSync(p.join(trash.path, name));
+      moved = true;
+    } catch (_) {
+      // 单个目录 rename 失败不阻塞索引清空，后续启动会再清理。
+    }
+  }
+  return moved;
+}
+
+int _cleanupTrashDirsSync(String rootPath) {
   final root = io.Directory(rootPath);
   if (!root.existsSync()) return 0;
-  final directories = <io.Directory>[];
+  List<io.FileSystemEntity> entries;
+  try {
+    entries = root.listSync(followLinks: false);
+  } catch (_) {
+    return 0;
+  }
   var deleted = 0;
+  for (final entity in entries) {
+    if (entity is! io.Directory) continue;
+    if (!p.basename(entity.path).startsWith('.kikoflu-trash-')) continue;
+    if (io.FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+        io.FileSystemEntityType.directory) {
+      continue;
+    }
+    deleted += _cleanupTrashDirectorySync(entity, rootPath);
+  }
+  return deleted;
+}
 
-  void visit(io.Directory directory) {
+int _cleanupTrashDirectorySync(io.Directory trash, String rootPath) {
+  var deleted = 0;
+  final directories = <io.Directory>[];
+  void visit(io.Directory directory, String prefix) {
     List<io.FileSystemEntity> entries;
     try {
       entries = directory.listSync(followLinks: false);
@@ -839,34 +956,34 @@ int _deleteAllFilesSync(String rootPath) {
     }
     for (final entity in entries) {
       final name = p.basename(entity.path);
-      if (name.startsWith('.kikoflu-')) continue;
-      if (entity is io.Link) continue;
-      if (entity is io.Directory) {
+      final relative = prefix.isEmpty ? name : '$prefix/$name';
+      if (entity is io.Link) {
+        _restoreTrashFileSync(entity.path, p.join(rootPath, relative));
+      } else if (entity is io.Directory) {
         directories.add(entity);
-        visit(entity);
+        visit(entity, relative);
       } else if (entity is io.File) {
-        if (!SubtitleLibraryRules.extensions.contains(
-          p.extension(name).toLowerCase(),
-        )) {
-          continue;
-        }
-        try {
-          entity.deleteSync();
-          deleted++;
-        } catch (_) {
-          // 单个不可删文件不阻断整批清理。
+        final inLazy =
+            relative == lazyDirectoryName ||
+            relative.startsWith('$lazyDirectoryName/');
+        if (inLazy ||
+            SubtitleLibraryRules.extensions.contains(
+              p.extension(name).toLowerCase(),
+            )) {
+          try {
+            entity.deleteSync();
+            deleted++;
+          } catch (_) {
+            // 清理失败保留到下次兜底。
+          }
+        } else {
+          _restoreTrashFileSync(entity.path, p.join(rootPath, relative));
         }
       }
     }
   }
 
-  visit(root);
-  try {
-    final lazyDir = io.Directory(p.join(rootPath, lazyDirectoryName));
-    if (lazyDir.existsSync()) lazyDir.deleteSync(recursive: true);
-  } catch (_) {
-    // 惰性归档清理失败不影响索引清空，后续可重试。
-  }
+  visit(trash, '');
   directories.sort((a, b) => b.path.length.compareTo(a.path.length));
   for (final directory in directories) {
     try {
@@ -875,8 +992,35 @@ int _deleteAllFilesSync(String rootPath) {
         directory.deleteSync();
       }
     } catch (_) {
-      // 非空或仍在使用的目录保持原样。
+      // 非空或正在使用则保留。
     }
   }
+  try {
+    if (trash.existsSync() && trash.listSync(followLinks: false).isEmpty) {
+      trash.deleteSync();
+    }
+  } catch (_) {}
   return deleted;
+}
+
+void _restoreTrashFileSync(String sourcePath, String destinationPath) {
+  try {
+    var target = destinationPath;
+    if (io.FileSystemEntity.typeSync(target, followLinks: false) !=
+        io.FileSystemEntityType.notFound) {
+      final dir = p.dirname(destinationPath);
+      final base = p.basenameWithoutExtension(destinationPath);
+      final ext = p.extension(destinationPath);
+      var index = 1;
+      while (io.FileSystemEntity.typeSync(target, followLinks: false) !=
+          io.FileSystemEntityType.notFound) {
+        target = p.join(dir, '${base}_$index$ext');
+        index++;
+      }
+    }
+    io.File(target).parent.createSync(recursive: true);
+    io.File(sourcePath).renameSync(target);
+  } catch (_) {
+    // 恢复非字幕文件失败时暂留回收站，不删除用户数据。
+  }
 }

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
@@ -176,11 +178,14 @@ class SubtitleLibraryImport {
     String path,
     String archiveName, {
     SubtitleZipLegacyEncoding legacy = SubtitleZipLegacyEncoding.cp437,
+    bool adoptSource = false,
   }) async {
     final batch = await storage.beginImportBatch();
     _startProgressTimer();
     try {
-      final archiveKey = await batch.storeArchiveFile(storage.fs.file(path));
+      final archiveKey = adoptSource
+          ? await batch.adoptArchiveFile(storage.fs.file(path))
+          : await batch.storeArchiveFile(storage.fs.file(path));
       await _importArchiveKey(
         archiveKey,
         archiveName,
@@ -189,6 +194,95 @@ class SubtitleLibraryImport {
         depth: 0,
         prefix: const [],
       );
+      await batch.finish();
+      _finishProgress();
+    } catch (_) {
+      _stopProgressTimer();
+      await batch.abort();
+      rethrow;
+    }
+  }
+
+  /// 导入 Android SAF 元数据索引：只索引条目并按需通过原生流读取内容，
+  /// 不复制、不重新打包整个文件夹。
+  Future<void> safManifest(
+    String manifestPath,
+    String archiveName, {
+    int errorCount = 0,
+  }) async {
+    final batch = await storage.beginImportBatch();
+    _startProgressTimer();
+    try {
+      final manifestBytes = await storage.fs.file(manifestPath).readAsBytes();
+      final manifest = await Isolate.run(
+        () => _decodeSafManifest(manifestBytes),
+      );
+      if (manifest['version'] != 1) {
+        throw const FormatException('SAF 字幕索引版本不支持');
+      }
+      final entries = manifest['entries'];
+      if (entries is! List) {
+        throw const FormatException('SAF 字幕索引缺少条目');
+      }
+      final token = await batch.storeSafManifest(manifestBytes);
+      final archiveKey = 'saf:$token';
+      if (errorCount > 0) {
+        _addErrors(errorCount, 'SAF 目录扫描有部分条目不可读，已跳过');
+      }
+      var ordinal = 0;
+      for (final rawEntry in entries) {
+        ordinal++;
+        try {
+          if (rawEntry is! Map) throw const FormatException('条目不完整');
+          final rawPath = rawEntry['path'];
+          if (rawPath is! String || rawPath.isEmpty) {
+            throw const FormatException('条目路径缺失');
+          }
+          final sizeValue = rawEntry['size'];
+          final size = sizeValue is int ? sizeValue : 0;
+          final parts = SubtitleStoragePathPolicy.splitRelative(rawPath);
+          final parents = parts.take(parts.length - 1).toList();
+          if (parents.isEmpty && archiveName.isNotEmpty) {
+            parents.add(archiveName);
+          }
+          final lowerName = parts.last.toLowerCase();
+          if (lowerName.endsWith('.zip')) {
+            final zipKey = await batch.storeSafZipEntry(
+              manifestPath: manifestPath,
+              entryPath: rawPath,
+            );
+            await _importArchiveKey(
+              zipKey,
+              parts.last.substring(0, parts.last.length - 4),
+              batch,
+              legacy: SubtitleZipLegacyEncoding.cp437,
+              depth: 0,
+              prefix: parents,
+            );
+            continue;
+          }
+          if (size > lazyMaxEntryBytes) {
+            throw const FormatException('单个字幕超过 64 MiB');
+          }
+          final parent = await _directory(parents, batch);
+          final modifiedValue = rawEntry['modified'];
+          final modifiedAt = modifiedValue is int && modifiedValue > 0
+              ? DateTime.fromMillisecondsSinceEpoch(modifiedValue)
+              : null;
+          await batch.addSafEntry(
+            parent,
+            parts.last,
+            archiveKey: archiveKey,
+            entryPath: rawPath,
+            size: size,
+            entryIndex: ordinal,
+            modifiedAt: modifiedAt,
+          );
+          _progress();
+        } catch (e) {
+          _error(e);
+        }
+      }
       await batch.finish();
       _finishProgress();
     } catch (_) {
@@ -210,7 +304,9 @@ class SubtitleLibraryImport {
     final archivePath = batch.lazyStore.archivePath(archiveKey);
     final LazyZipDirectory directory;
     if (storage.fs is LocalFileSystem) {
-      directory = readLazyZipDirectoryLocal(archivePath, legacy: legacy);
+      directory = await Isolate.run(
+        () => readLazyZipDirectoryLocal(archivePath, legacy: legacy),
+      );
     } else {
       directory = readLazyZipDirectoryBytes(
         await storage.fs.file(archivePath).readAsBytes(),
@@ -301,7 +397,10 @@ class SubtitleLibraryImport {
   void _startProgressTimer() {
     _stopProgressTimer();
     if (onProgress == null) return;
-    _progressTimer = Timer.periodic(_progressInterval, (_) => _reportProgress());
+    _progressTimer = Timer.periodic(
+      _progressInterval,
+      (_) => _reportProgress(),
+    );
   }
 
   void _stopProgressTimer() {
@@ -333,4 +432,10 @@ class SubtitleLibraryImport {
       storage.log?.call('[SubtitleLibrary] 导入条目保留在原来源: $error');
     }
   }
+}
+
+Map<String, Object?> _decodeSafManifest(Uint8List bytes) {
+  final decoded = jsonDecode(utf8.decode(bytes));
+  if (decoded is! Map) throw const FormatException('SAF 字幕索引格式错误');
+  return Map<String, Object?>.from(decoded);
 }

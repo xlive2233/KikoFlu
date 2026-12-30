@@ -11,6 +11,7 @@ import 'subtitle_zip_names.dart';
 const int lazyMaxEntryBytes = 64 * 1024 * 1024;
 const String lazyDirectoryName = '.kikoflu-lazy';
 const String lazyArchiveDirectoryName = 'archives';
+const String lazySafDirectoryName = 'saf';
 
 /// A subtitle entry read directly from an app-owned ZIP without extracting it.
 class LazyZipEntry {
@@ -370,7 +371,11 @@ class SubtitleLibraryLazyStore {
   String get directoryPath => fs.path.join(rootPath, lazyDirectoryName);
   String get archiveDirectoryPath =>
       fs.path.join(directoryPath, lazyArchiveDirectoryName);
+  String get safDirectoryPath =>
+      fs.path.join(directoryPath, lazySafDirectoryName);
   String archivePath(String key) => fs.path.join(archiveDirectoryPath, key);
+  String safManifestPath(String key) =>
+      fs.path.join(safDirectoryPath, '$key.json');
 
   String _newKey() {
     final stamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
@@ -415,20 +420,75 @@ class SubtitleLibraryLazyStore {
     }
   }
 
+  Future<void> prepareArchiveDirectory() => _ensureArchiveDirectory();
+  String newArchiveKey() => _newKey();
+
+  Future<String> adoptFile(File source) async {
+    await _ensureArchiveDirectory();
+    final key = _newKey();
+    final destination = fs.file(archivePath(key));
+    try {
+      await source.rename(destination.path);
+      return key;
+    } catch (_) {
+      await source.copy(destination.path);
+      try {
+        await source.delete();
+      } catch (_) {
+        // 缓存来源已复制，删除失败不影响惰性归档。
+      }
+      return key;
+    }
+  }
+
+  Future<String> storeSafManifest(List<int> bytes) async {
+    await fs.directory(safDirectoryPath).create(recursive: true);
+    final token = _newKey().replaceAll('.zip', '');
+    final temp = fs.file(fs.path.join(safDirectoryPath, '.tmp-$token.json'));
+    final destination = fs.file(safManifestPath(token));
+    try {
+      await temp.writeAsBytes(bytes, flush: false);
+      await temp.rename(destination.path);
+      return token;
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+  }
+
   Future<void> cleanupUnused(Set<String> referencedKeys) async {
     final dir = fs.directory(archiveDirectoryPath);
-    if (await fs.type(dir.path, followLinks: false) !=
+    if (await fs.type(dir.path, followLinks: false) ==
         FileSystemEntityType.directory) {
-      return;
+      await for (final entry in dir.list(followLinks: false)) {
+        if (entry is! File) continue;
+        final name = fs.path.basename(entry.path);
+        if (referencedKeys.contains(name)) continue;
+        try {
+          await entry.delete();
+        } catch (_) {
+          // 清理失败不影响索引；下次导入/删除会再次清理。
+        }
+      }
     }
-    await for (final entry in dir.list(followLinks: false)) {
-      if (entry is! File) continue;
-      final name = fs.path.basename(entry.path);
-      if (referencedKeys.contains(name)) continue;
-      try {
-        await entry.delete();
-      } catch (_) {
-        // 清理失败不影响索引；下次导入/删除会再次清理。
+    final safDir = fs.directory(safDirectoryPath);
+    if (await fs.type(safDir.path, followLinks: false) ==
+        FileSystemEntityType.directory) {
+      final referencedTokens = referencedKeys
+          .where((key) => key.startsWith('saf:'))
+          .map((key) => key.substring(4))
+          .toSet();
+      await for (final entry in safDir.list(followLinks: false)) {
+        if (entry is! File) continue;
+        final name = fs.path.basename(entry.path);
+        final token = name.endsWith('.json')
+            ? name.substring(0, name.length - 5)
+            : name;
+        if (referencedTokens.contains(token)) continue;
+        try {
+          await entry.delete();
+        } catch (_) {
+          // 同上。
+        }
       }
     }
   }
