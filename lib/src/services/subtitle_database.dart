@@ -481,7 +481,8 @@ class SubtitleDatabase {
       'archive_entry_index, archive_offset, archive_compressed_size, '
       'archive_uncompressed_size, archive_crc32, archive_method, '
       'CASE WHEN content IS NOT NULL OR archive_key IS NOT NULL '
-      'THEN 1 ELSE 0 END AS has_lazy';
+      'THEN 1 ELSE 0 END AS has_lazy, '
+      'CASE WHEN content IS NOT NULL THEN 1 ELSE 0 END AS has_content';
 
   /// 获取所有文件记录（不加载 BLOB 内容，列表/树/导出只读元数据）。
   Future<List<Map<String, dynamic>>> getAllFiles() async {
@@ -558,6 +559,32 @@ class SubtitleDatabase {
           await db.rawQuery('SELECT COUNT(*) FROM subtitle_files'),
         ) ??
         0;
+  }
+
+
+  Future<SubtitleLibraryStatistics> getLibraryStatistics() async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS total_files, '
+      'COALESCE(SUM(file_size), 0) AS total_size, '
+      'COUNT(DISTINCT work_id) AS total_works FROM subtitle_files',
+    );
+    final row = rows.isNotEmpty ? rows.first : <String, Object?>{};
+    return SubtitleLibraryStatistics(
+      totalFiles: (row['total_files'] as int?) ?? 0,
+      totalSize: (row['total_size'] as int?) ?? 0,
+      totalWorks: (row['total_works'] as int?) ?? 0,
+    );
+  }
+
+  Future<File?> get databaseFile async {
+    try {
+      final db = await database;
+      final file = File(db.path);
+      return await file.exists() ? file : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<SubtitleLazySource?> getLazySource(String relative) async {
@@ -644,4 +671,19 @@ class SubtitleDatabase {
       'value': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
+}
+
+
+/// 字幕库首页统计的 SQL 聚合结果。文件夹数不做全量递归，旧树统计仍保留
+/// 给既有测试和小样本一致性校验。
+class SubtitleLibraryStatistics {
+  const SubtitleLibraryStatistics({
+    required this.totalFiles,
+    required this.totalWorks,
+    required this.totalSize,
+  });
+
+  final int totalFiles;
+  final int totalWorks;
+  final int totalSize;
 }

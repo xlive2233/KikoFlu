@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
+import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
+
 import 'package:path_provider/path_provider.dart';
 import 'android_subtitle_directory_picker.dart';
 import 'download_path_service.dart';
@@ -10,6 +12,8 @@ import 'log_service.dart';
 import 'subtitle_database.dart';
 import 'subtitle_library_access.dart';
 import 'subtitle_library_export.dart';
+import 'subtitle_library_tree_builder.dart';
+import 'subtitle_source_status.dart';
 import 'subtitle_library_import.dart';
 export 'subtitle_library_import.dart'
     show
@@ -109,48 +113,169 @@ class SubtitleLibraryService {
     return _storageFor(root.path).database.getDistinctWorkIds();
   }
 
+  /// 快速读取字幕库索引。普通打开不扫描磁盘、不解析 ZIP；建树分块让出事件
+  /// 循环，统计使用 SQL 聚合，避免在大库上额外维护完整递归 Set。
   static Future<
-    ({String root, List<Map<String, dynamic>> files, bool conflicts})
+    ({
+      String root,
+      List<Map<String, dynamic>> files,
+      bool conflicts,
+      SubtitleLibraryStatistics stats,
+    })
   >
-  getSubtitleFiles({bool forceRefresh = false}) async {
+  getSubtitleFiles({
+    bool forceRefresh = false,
+    void Function(int processed, int total)? onTreeProgress,
+    bool Function()? isCancelled,
+    int treeChunkSize = 500,
+  }) async {
     if (forceRefresh) {
-      return withStorage((s) async {
-        await s.rescan();
-        final rows = await s.database.getAllFiles();
+      return withStorage((storage) async {
+        await storage.rescan();
+        final rows = await storage.database.getAllFiles();
         final visible = <Map<String, dynamic>>[];
         for (final row in rows) {
           final raw = row['relative_path'] as String;
-          final path = await s.existingFile(raw);
+          final path = await storage.existingFile(raw);
           final lazy = row['has_lazy'] == 1;
           if (path == null && !lazy) continue;
-          if (path != null && path != s.absolute(raw)) {
+          if (path != null && path != storage.absolute(raw)) {
             final actual = p
-                .split(p.relative(path, from: s.rootPath))
+                .split(p.relative(path, from: storage.rootPath))
                 .join('/');
-            // Do not display a stale reference a second time under another name.
-            if (await s.database.containsPath(actual)) continue;
+            if (await storage.database.containsPath(actual)) continue;
           }
           visible.add(row);
         }
+        final stats = await storage.database.getLibraryStatistics();
+        final files = await _buildTree(
+          visible,
+          storage.rootPath,
+          onProgress: onTreeProgress,
+          isCancelled: isCancelled,
+          chunkSize: treeChunkSize,
+        );
         return (
-          root: s.rootPath,
-          files: _buildTreeFromRecords(visible, s.rootPath),
-          conflicts: s.database.deferredRepairRoot != null,
+          root: storage.rootPath,
+          files: files,
+          conflicts: storage.database.deferredRepairRoot != null,
+          stats: stats,
         );
       }, maintain: false);
     }
 
-    // 打开字幕库只看已有索引：立即返回界面，不触发解压、迁移或逐文件
-    // 查盘。首次启动的初始化单独放到后台，完成后通过缓存通知刷新。
     final root = await getSubtitleLibraryDirectory();
     final storage = _storageFor(root.path);
     final rows = await storage.database.getAllFiles();
     final version = await storage.database.getMeta('migration_version');
     if (version == null) _scheduleBackgroundInitialization();
+    final stats = await storage.database.getLibraryStatistics();
+    final files = await _buildTree(
+      rows,
+      root.path,
+      onProgress: onTreeProgress,
+      isCancelled: isCancelled,
+      chunkSize: treeChunkSize,
+    );
     return (
       root: root.path,
-      files: _buildTreeFromRecords(rows, root.path),
+      files: files,
       conflicts: storage.database.deferredRepairRoot != null,
+      stats: stats,
+    );
+  }
+
+  static Future<List<Map<String, dynamic>>> _buildTree(
+    List<Map<String, dynamic>> records,
+    String rootPath, {
+    void Function(int processed, int total)? onProgress,
+    bool Function()? isCancelled,
+    int chunkSize = 500,
+  }) {
+    return SubtitleLibraryTreeBuilder(chunkSize: chunkSize).build(
+      records,
+      rootPath,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+    );
+  }
+
+  /// 错误页和诊断刷新使用：只做低成本 COUNT/stat/目录存在检查。归档文件
+  /// 数默认不枚举 2 万+ 目录，只有用户点击刷新时才计数并支持取消。
+  static Future<SubtitleLibraryDiagnostics> getLibraryDiagnostics({
+    bool countArchiveFiles = false,
+    bool Function()? isCancelled,
+  }) async {
+    final root = await getSubtitleLibraryDirectory();
+    final database = SubtitleDatabase.instance;
+    int? fileCount;
+    int? workCount;
+    int? dbBytes;
+    String? databaseError;
+
+    try {
+      final stats = await database.getLibraryStatistics();
+      fileCount = stats.totalFiles;
+      workCount = stats.totalWorks;
+    } catch (error) {
+      databaseError = error.runtimeType.toString();
+    }
+
+    try {
+      final dbFile = await database.databaseFile;
+      dbBytes = await dbFile?.length();
+    } catch (_) {
+      dbBytes = null;
+    }
+
+    final archiveDirectory = Directory(
+      p.join(root.path, '.kikoflu-lazy', 'archives'),
+    );
+    bool? archiveDirectoryExists;
+    int? archiveFileCount;
+    String? archiveCountError;
+
+    try {
+      archiveDirectoryExists = await archiveDirectory.exists();
+      if (archiveDirectoryExists && countArchiveFiles) {
+        var count = 0;
+        await for (final entity in archiveDirectory.list(followLinks: false)) {
+          if (entity is File) count++;
+          if (isCancelled?.call() ?? false) {
+            throw const SubtitleLibraryLoadCancelledException();
+          }
+        }
+        archiveFileCount = count;
+      }
+    } on SubtitleLibraryLoadCancelledException {
+      rethrow;
+    } catch (error) {
+      archiveCountError = error.runtimeType.toString();
+    }
+
+    return SubtitleLibraryDiagnostics(
+      fileCount: fileCount,
+      workCount: workCount,
+      databaseBytes: dbBytes,
+      databaseError: databaseError,
+      archiveDirectoryExists: archiveDirectoryExists,
+      archiveFileCount: archiveFileCount,
+      archiveCountError: archiveCountError,
+    );
+  }
+
+  static Future<SubtitleSourceStatus> checkSourceStatus({
+    required String relativePath,
+    required String rootPath,
+    required bool hasContent,
+    String? archiveKey,
+  }) {
+    return const SubtitleSourceStatusService().checkRow(
+      relativePath: relativePath,
+      rootPath: rootPath,
+      fs: const LocalFileSystem(),
+      hasContent: hasContent,
+      archiveKey: archiveKey,
     );
   }
 
@@ -646,94 +771,6 @@ class SubtitleLibraryService {
       return _failure(e);
     }
   }
-
-  /// 从数据库记录构建文件树（用于 UI 展示）
-  static List<Map<String, dynamic>> _buildTreeFromRecords(
-    List<Map<String, dynamic>> records,
-    String libraryRootPath,
-  ) {
-    // 使用嵌套 Map 构建树结构
-    final rootChildren = <String, dynamic>{};
-
-    for (final record in records) {
-      final relativePath = record['relative_path'] as String;
-      final parts = relativePath.split('/');
-
-      Map<String, dynamic> current = rootChildren;
-      var currentFullPath = libraryRootPath;
-
-      // 遍历路径的每一级目录
-      for (int i = 0; i < parts.length - 1; i++) {
-        currentFullPath =
-            '$currentFullPath${Platform.pathSeparator}${parts[i]}';
-        if (!current.containsKey(parts[i])) {
-          current[parts[i]] = <String, dynamic>{
-            '_meta': {
-              'type': 'folder',
-              'title': parts[i],
-              'path': currentFullPath,
-            },
-            '_children': <String, dynamic>{},
-          };
-        }
-        current =
-            (current[parts[i]] as Map<String, dynamic>)['_children']
-                as Map<String, dynamic>;
-      }
-
-      // 添加文件叶节点
-      final fileName = parts.last;
-      current[fileName] = <String, dynamic>{
-        '_meta': {
-          'type': 'text',
-          'title': fileName,
-          'path': '$currentFullPath${Platform.pathSeparator}$fileName',
-          'size': record['file_size'] as int?,
-          'modified': record['modified_at'] as String?,
-        },
-      };
-    }
-
-    return _convertNodeMapToList(rootChildren);
-  }
-
-  /// 将嵌套 Map 转换为 UI 期望的 List 格式
-  static List<Map<String, dynamic>> _convertNodeMapToList(
-    Map<String, dynamic> nodeMap,
-  ) {
-    final items = <Map<String, dynamic>>[];
-
-    for (final entry in nodeMap.entries) {
-      final node = entry.value as Map<String, dynamic>;
-      final meta = node['_meta'] as Map<String, dynamic>;
-
-      if (meta['type'] == 'folder') {
-        final childrenMap = node['_children'] as Map<String, dynamic>?;
-        if (childrenMap != null && childrenMap.isNotEmpty) {
-          final children = _convertNodeMapToList(childrenMap);
-          if (children.isNotEmpty) {
-            items.add({
-              'type': 'folder',
-              'title': meta['title'],
-              'path': meta['path'],
-              'children': children,
-            });
-          }
-        }
-      } else {
-        items.add(Map<String, dynamic>.from(meta));
-      }
-    }
-
-    // 排序：文件夹在前，然后按名称排序
-    items.sort((a, b) {
-      if (a['type'] == 'folder' && b['type'] != 'folder') return -1;
-      if (a['type'] != 'folder' && b['type'] == 'folder') return 1;
-      return (a['title'] as String).compareTo(b['title'] as String);
-    });
-
-    return items;
-  }
 }
 
 enum SubtitleImportStatus { completed, cancelled, invalidSource, failed }
@@ -768,6 +805,17 @@ class LibraryStats {
     required this.totalSize,
     required this.folderCount,
   });
+
+  factory LibraryStats.fromDatabase(
+    SubtitleLibraryStatistics statistics,
+  ) {
+    return LibraryStats(
+      totalFiles: statistics.totalFiles,
+      totalWorks: statistics.totalWorks,
+      totalSize: statistics.totalSize,
+      folderCount: 0,
+    );
+  }
 
   factory LibraryStats.fromTree(List<Map<String, dynamic>> files) {
     var count = 0;
@@ -816,5 +864,58 @@ class LibraryStats {
     } else {
       return '${(totalSize / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
     }
+  }
+}
+
+
+/// 字幕库错误页使用的非敏感诊断计数。所有路径均不保存到该模型。
+class SubtitleLibraryDiagnostics {
+  const SubtitleLibraryDiagnostics({
+    this.fileCount,
+    this.workCount,
+    this.totalSize,
+    this.databaseBytes,
+    this.databaseError,
+    this.archiveDirectoryExists,
+    this.archiveFileCount,
+    this.archiveCountError,
+  });
+
+  final int? fileCount;
+  final int? workCount;
+  final int? totalSize;
+  final int? databaseBytes;
+  final String? databaseError;
+  final bool? archiveDirectoryExists;
+  final int? archiveFileCount;
+  final String? archiveCountError;
+
+  Map<String, dynamic> toLogMap() {
+    return <String, dynamic>{
+      'db_rows': fileCount,
+      'db_works': workCount,
+      'db_total_size': totalSize,
+      'db_bytes': databaseBytes,
+      'db_error': databaseError,
+      'lazy_archive_dir_exists': archiveDirectoryExists,
+      'lazy_archive_files': archiveFileCount,
+      'lazy_count_error': archiveCountError,
+    };
+  }
+
+  String toUserText() {
+    String value(int? number) => number == null ? '未知' : number.toString();
+    final archiveState = archiveCountError != null
+        ? '无法读取'
+        : archiveFileCount != null
+            ? '$archiveFileCount 个文件'
+            : (archiveDirectoryExists == true ? '存在（未计数）' : '不存在或无法读取');
+    return [
+      '数据库行数：${value(fileCount)}',
+      '作品数（按 work_id 聚合）：${value(workCount)}',
+      '字幕总大小：${totalSize == null ? '未知' : '$totalSize B'}',
+      '数据库文件大小：${databaseBytes == null ? '未知' : '$databaseBytes B'}',
+      '归档目录：$archiveState',
+    ].join('\n');
   }
 }

@@ -183,3 +183,13 @@ class SubtitleStoragePathPolicy {
     return normalizeUnicode('$prefix$tail');
   }
 }
+
+/// 字幕索引仍在，但物理文件、ZIP 归档或 SAF 来源已不可用。
+class SubtitleSourceMissingException extends SubtitleStoragePathException {
+  const SubtitleSourceMissingException(
+    super.message, {
+    this.code = "source_missing",
+  });
+
+  final String code;
+}

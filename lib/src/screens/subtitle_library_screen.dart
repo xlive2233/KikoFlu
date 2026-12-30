@@ -30,6 +30,12 @@ import '../widgets/floating_feed_toolbar.dart';
 import '../widgets/settings_option_dialog.dart';
 import '../widgets/radio_option_group.dart';
 import '../utils/subtitle_library_messages.dart';
+import 'package:flutter/services.dart';
+
+import '../services/subtitle_library_error_logger.dart';
+import '../services/subtitle_library_tree_builder.dart';
+import '../services/subtitle_source_status.dart';
+import '../widgets/subtitle_library_error_panel.dart';
 
 /// 字幕库界面
 class SubtitleLibraryScreen extends ConsumerStatefulWidget {
@@ -58,6 +64,26 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
   Future<void>? _loadFuture;
   final Set<String> _selectedPaths = {}; // 选中的文件/文件夹路径
   StreamSubscription<void>? _cacheUpdateSubscription;
+
+  int _loadSeq = 0;
+  bool _loadCancelled = false;
+  int _loadProcessed = 0;
+  int _loadTotal = 0;
+  String? _progressText;
+  SubtitleLibraryDiagnostics? _diagnostics;
+  bool _diagnosticsLoading = false;
+  String? _diagnosticsError;
+  Object? _lastError;
+  StackTrace? _lastStack;
+  bool _largeLibraryDegraded = false;
+  bool _allowLargeTree = false;
+  final Map<String, SubtitleSourceStatus> _sourceStatuses =
+      <String, SubtitleSourceStatus>{};
+  int _sourceStatusSeq = 0;
+
+  /// 超过该元数据行数时先返回诊断/降级页，避免在主线程一次性构建超大树。
+  /// 这不是真分页；用户确认后仍可尝试分块整理。
+  static const int largeLibraryThreshold = 50000;
 
   bool _importRunning = false;
   bool _importPanelExpanded = true;
@@ -88,6 +114,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
 
   @override
   void dispose() {
+    SubtitleLibraryErrorScope.active = false;
     _cacheUpdateSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -315,7 +342,11 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       if (!forceRefresh) return;
       return _loadFiles(forceRefresh: true);
     }
-    final future = _performLoad(forceRefresh: forceRefresh);
+
+    final requestId = ++_loadSeq;
+    _loadCancelled = false;
+    _sourceStatusSeq++;
+    final future = _performLoad(requestId, forceRefresh: forceRefresh);
     _loadFuture = future;
     try {
       await future;
@@ -324,50 +355,289 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     }
   }
 
-  Future<void> _performLoad({required bool forceRefresh}) async {
+  void _cancelLoad() {
+    _loadCancelled = true;
+  }
+
+  Future<void> _retryLoad() async {
+    _allowLargeTree = false;
+    await _loadFiles();
+  }
+
+  Future<void> _performLoad(
+    int requestId, {
+    required bool forceRefresh,
+  }) async {
     if (!mounted) return;
 
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _largeLibraryDegraded = false;
+      _progressText = '正在读取字幕索引…';
+      _loadProcessed = 0;
+      _loadTotal = 0;
+      _diagnosticsError = null;
     });
 
+    SubtitleLibraryDiagnostics? diagnostics;
     try {
-      final (
-        :root,
-        :files,
-        :conflicts,
-      ) = await SubtitleLibraryService.getSubtitleFiles(
-        forceRefresh: forceRefresh,
-      );
-      final stats = LibraryStats.fromTree(files);
+      diagnostics = await SubtitleLibraryService.getLibraryDiagnostics();
+      if (mounted && requestId == _loadSeq) {
+        setState(() => _diagnostics = diagnostics);
+      }
+    } catch (_) {
+      // 计数失败不阻止后续读取；错误页会显示“未知”。
+    }
 
-      if (!mounted) return;
+    if (!mounted || requestId != _loadSeq) return;
 
+    final rowCount = diagnostics?.fileCount;
+    if (rowCount != null &&
+        rowCount > largeLibraryThreshold &&
+        !_allowLargeTree) {
       setState(() {
-        if (_rootPath != root) {
-          _rootPath = root;
-          _currentPath = root;
+        _isLoading = false;
+        _progressText = null;
+        _largeLibraryDegraded = true;
+        _files = const [];
+        _stats = LibraryStats(
+          totalFiles: rowCount,
+          totalWorks: diagnostics?.workCount ?? 0,
+          totalSize: diagnostics?.totalSize ?? 0,
+          folderCount: 0,
+        );
+      });
+      return;
+    }
+
+    try {
+      final result = await SubtitleLibraryService.getSubtitleFiles(
+        forceRefresh: forceRefresh,
+        isCancelled: () =>
+            !mounted || requestId != _loadSeq || _loadCancelled,
+        onTreeProgress: (processed, total) {
+          if (!mounted || requestId != _loadSeq) return;
+          setState(() {
+            _loadProcessed = processed;
+            _loadTotal = total;
+            _progressText = '正在分块整理字幕库：$processed/$total';
+          });
+        },
+      );
+
+      if (!mounted || requestId != _loadSeq) return;
+
+      final stats = LibraryStats.fromDatabase(result.stats);
+      setState(() {
+        if (_rootPath != result.root) {
+          _rootPath = result.root;
+          _currentPath = result.root;
           _selectedPaths.clear();
           _isSelectionMode = false;
         }
-        _files = files;
+        _files = result.files;
         _stats = stats;
         _isLoading = false;
+        _largeLibraryDegraded = false;
+        _progressText = null;
       });
-      if (forceRefresh && conflicts) {
+      unawaited(_detectVisibleSources(requestId));
+
+      if (forceRefresh && result.conflicts) {
         SnackBarUtil.showWarning(
           context,
           S.of(context).subtitleLibraryPathConflict,
         );
       }
-    } catch (e) {
-      if (!mounted) return;
-
+    } on SubtitleLibraryLoadCancelledException {
+      return;
+    } catch (error, stack) {
+      await SubtitleLibraryErrorLogger.instance.log(
+        error,
+        stack,
+        context: 'subtitle_library_load',
+        diagnostics: diagnostics?.toLogMap(),
+      );
+      if (!mounted || requestId != _loadSeq) return;
       setState(() {
-        _errorMessage = S.of(context).subtitleLibraryStorageUnavailable;
+        _errorMessage = '字幕库打开失败，字幕索引仍保留。可复制诊断信息后重试；不会删除数据库、字幕文件或归档。';
         _isLoading = false;
+        _progressText = null;
+        _lastError = error;
+        _lastStack = stack;
+        _diagnostics = diagnostics;
       });
+    }
+  }
+
+  Future<void> _refreshDiagnostics() async {
+    if (_diagnosticsLoading) return;
+    setState(() {
+      _diagnosticsLoading = true;
+      _diagnosticsError = null;
+    });
+    try {
+      final diagnostics = await SubtitleLibraryService.getLibraryDiagnostics(
+        countArchiveFiles: true,
+        isCancelled: () => !mounted || _loadCancelled,
+      );
+      if (mounted) {
+        setState(() => _diagnostics = diagnostics);
+      }
+    } on SubtitleLibraryLoadCancelledException {
+      return;
+    } catch (error) {
+      if (mounted) {
+        setState(() => _diagnosticsError = error.runtimeType.toString());
+      }
+    } finally {
+      if (mounted) setState(() => _diagnosticsLoading = false);
+    }
+  }
+
+  String _currentReport() {
+    return SubtitleLibraryErrorLogger.instance.buildReport(
+      _lastError,
+      _lastStack,
+      context: 'subtitle_library_error_page',
+      diagnostics: _diagnostics?.toLogMap(),
+    );
+  }
+
+  Future<void> _showPossibleCauses() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('可能原因'),
+        content: const Text(
+          '1. 导入时的 ZIP 归档或 SAF 来源文件夹被手动删除、清理或移动。\n'
+          '2. 字幕库行数较多，主线程整理或 SQLite 读取耗时过长。\n'
+          '3. 数据库文件或应用存储暂时不可读。\n\n'
+          '本次热修不会卸载、清除应用数据、删除字幕库数据库或自动删除归档。'
+          '若列表仍显示索引但提示原文件缺失，可重新导入同一相对路径；确认不再保留后，再手动移除该条索引。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildDiagnosticBody() {
+    if (_isLoading) return null;
+
+    if (_largeLibraryDegraded && _errorMessage == null) {
+      return SubtitleLibraryErrorPanel(
+        isWarning: true,
+        title: '字幕库较大，已先停止整库整理',
+        message: '为避免页面卡死，当前没有一次性构建完整文件树。可先复制诊断信息，或在确认设备性能后尝试分块整理；这不是完整分页浏览。',
+        diagnostics: _diagnostics,
+        diagnosticsLoading: _diagnosticsLoading,
+        diagnosticsError: _diagnosticsError,
+        retryLabel: '尝试分块整理',
+        onRetry: () {
+          setState(() {
+            _allowLargeTree = true;
+            _largeLibraryDegraded = false;
+          });
+          _loadFiles();
+        },
+        onRefreshDiagnostics: _refreshDiagnostics,
+        onViewCauses: _showPossibleCauses,
+        report: _currentReport(),
+      );
+    }
+
+    if (_errorMessage != null || _lastError != null) {
+      return SubtitleLibraryErrorPanel(
+        title: '字幕库暂时无法打开',
+        message: _errorMessage ?? '发生未知异常，请复制诊断信息。',
+        diagnostics: _diagnostics,
+        diagnosticsLoading: _diagnosticsLoading,
+        diagnosticsError: _diagnosticsError,
+        onRetry: _retryLoad,
+        onRefreshDiagnostics: _refreshDiagnostics,
+        onViewCauses: _showPossibleCauses,
+        report: _currentReport(),
+      );
+    }
+    return null;
+  }
+
+  Future<void> _detectVisibleSources(int requestId) async {
+    if (!mounted || requestId != _loadSeq || _files.isEmpty) return;
+    final current = _getCurrentFiles();
+    final files = current
+        .where((item) => item['type'] != 'folder')
+        .take(100)
+        .toList();
+    if (files.isEmpty) return;
+
+    final statusSeq = ++_sourceStatusSeq;
+    var next = 0;
+    Future<void> worker() async {
+      while (next < files.length) {
+        if (!mounted ||
+            requestId != _loadSeq ||
+            statusSeq != _sourceStatusSeq) {
+          return;
+        }
+        final index = next++;
+        final item = files[index];
+        final path = item['path'] as String? ?? '';
+        final relativePath = item['relativePath'] as String?;
+        if (path.isEmpty || relativePath == null || _rootPath == null) continue;
+
+        if (mounted) {
+          setState(() {
+            _sourceStatuses[path] =
+                const SubtitleSourceStatus.checking();
+          });
+        }
+        final status = await SubtitleLibraryService.checkSourceStatus(
+          relativePath: relativePath,
+          rootPath: _rootPath!,
+          hasContent: item['hasContent'] == true,
+          archiveKey: item['archiveKey']?.toString(),
+        );
+        if (mounted &&
+            requestId == _loadSeq &&
+            statusSeq == _sourceStatusSeq) {
+          setState(() => _sourceStatuses[path] = status);
+        }
+      }
+    }
+
+    await Future.wait(List<Future<void>>.generate(6, (_) => worker()));
+  }
+
+  Future<void> _removeMissingIndex(String path) async {
+    final confirmed = await showCommonConfirmationDialog(
+      context: context,
+      title: '移除这条字幕索引？',
+      content: const Text(
+        '仅移除当前字幕库中的索引记录；不会删除其他字幕、数据库或归档目录。'
+        '若原文件仍在，之后重新导入同一相对路径即可恢复。',
+      ),
+      confirmLabel: '移除索引',
+      variant: ConfirmationDialogVariant.danger,
+    );
+    if (confirmed != true || !mounted) return;
+    final success = await SubtitleLibraryService.delete(path, directory: false);
+    if (!mounted) return;
+    if (success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已移除该条索引')),
+      );
+      await _loadFiles();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('索引移除失败，请复制诊断信息后重试')),
+      );
     }
   }
 
@@ -859,6 +1129,33 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     try {
       if (!mounted) return;
 
+      final sourceStatus = _sourceStatuses[path];
+      if (sourceStatus?.isMissing ?? false) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('原文件已缺失'),
+            content: const Text(
+              '字幕索引仍保留，但原文件或归档已被删除。可重新导入字幕；若确认不再保留，也可以在确认后移除该条索引。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('知道了'),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  _removeMissingIndex(path);
+                },
+                child: const Text('移除该条索引'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+
       // 使用 file:// 协议作为本地文件的 URL
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -1119,7 +1416,13 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                 isLoading: _isLoading,
                 empty: _files.isEmpty,
                 errorMessage: _errorMessage,
-                onRetry: _loadFiles,
+                onRetry: _retryLoad,
+                errorBody: _buildDiagnosticBody(),
+                progressText: _progressText,
+                progressValue: _loadTotal > 0
+                    ? _loadProcessed / _loadTotal
+                    : null,
+                onCancelLoad: _cancelLoad,
                 child: SubtitleLibraryFileList(
                   items: _isSearching
                       ? _filterFiles(_files, _searchQuery)
@@ -1137,6 +1440,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                   onPreviewFile: _previewFile,
                   onLoadSubtitle: _loadLyricManually,
                   onShowOptions: _showFileOptions,
+                  sourceStatuses: _sourceStatuses,
                 ),
               ),
             ),
@@ -1252,6 +1556,8 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
       _selectedPaths.clear();
       _isSelectionMode = false;
     });
+    _sourceStatusSeq++;
+    unawaited(_detectVisibleSources(_loadSeq));
   }
 
   void _navigateUp() {

@@ -29,10 +29,14 @@ String subtitleImportMessage(S l10n, ImportResult result) {
 }
 
 /// Path/journal details remain in diagnostic logs, not untranslated UI text.
-String subtitleStorageErrorText(S l10n, Object error) =>
-    error is SubtitleStoragePathException
-    ? l10n.subtitleLibraryStorageUnavailable
-    : error.toString();
+String subtitleStorageErrorText(S l10n, Object error) {
+  if (error is SubtitleSourceMissingException) {
+    return '字幕索引仍保留，但原文件或归档已被删除；可重新导入字幕，或在确认后移除该条索引。';
+  }
+  return error is SubtitleStoragePathException
+      ? l10n.subtitleLibraryStorageUnavailable
+      : error.toString();
+}
 
 String subtitleRelocationMessage(S l10n, MigrationResult result) {
   final error = result.error;

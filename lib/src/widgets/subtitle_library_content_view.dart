@@ -12,22 +12,62 @@ class SubtitleLibraryContentView extends StatelessWidget {
     required this.child,
     this.errorMessage,
     this.onRetry,
+    this.errorBody,
+    this.progressText,
+    this.progressValue,
+    this.onCancelLoad,
   });
 
   final bool isLoading;
   final bool empty;
   final String? errorMessage;
   final VoidCallback? onRetry;
+  final Widget? errorBody;
+  final String? progressText;
+  final double? progressValue;
+  final VoidCallback? onCancelLoad;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     if (isLoading) {
-      return const AsyncStateView(
-        icon: CircularProgressIndicator(),
-        padding: EdgeInsets.zero,
+      if (progressText == null) {
+        return const AsyncStateView(
+          icon: CircularProgressIndicator(),
+          padding: EdgeInsets.zero,
+        );
+      }
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 20),
+              Text(
+                progressText!,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              if (progressValue != null) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: progressValue),
+              ],
+              if (onCancelLoad != null) ...[
+                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: onCancelLoad,
+                  child: const Text('取消整理'),
+                ),
+              ],
+            ],
+          ),
+        ),
       );
     }
+
+    if (errorBody != null) return errorBody!;
 
     final errorMessage = this.errorMessage;
     if (errorMessage != null) {

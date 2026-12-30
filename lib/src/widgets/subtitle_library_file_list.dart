@@ -4,6 +4,7 @@ import '../../l10n/app_localizations.dart';
 import '../utils/file_icon_utils.dart';
 import '../utils/string_utils.dart';
 import '../utils/subtitle_library_display.dart';
+import '../services/subtitle_source_status.dart';
 import 'virtualized_sliver_collection.dart';
 
 typedef SubtitleLibrarySelectionToggle = void Function(
@@ -31,6 +32,7 @@ class SubtitleLibraryFileList extends StatelessWidget {
     required this.onLoadSubtitle,
     required this.onShowOptions,
     this.header,
+    this.sourceStatuses = const {},
   });
 
   final List<Map<String, dynamic>> items;
@@ -44,6 +46,7 @@ class SubtitleLibraryFileList extends StatelessWidget {
   final ValueChanged<Map<String, dynamic>> onLoadSubtitle;
   final SubtitleLibraryFileOptions onShowOptions;
   final Widget? header;
+  final Map<String, SubtitleSourceStatus> sourceStatuses;
 
   @override
   Widget build(BuildContext context) {
@@ -84,6 +87,7 @@ class SubtitleLibraryFileList extends StatelessWidget {
           onPreviewFile: () => onPreviewFile(path),
           onLoadSubtitle: () => onLoadSubtitle(item),
           onShowOptions: () => onShowOptions(item, path),
+          sourceStatus: sourceStatuses[path],
         );
       },
     );
@@ -142,6 +146,7 @@ class _SubtitleLibraryFileRow extends StatelessWidget {
     required this.onPreviewFile,
     required this.onLoadSubtitle,
     required this.onShowOptions,
+    this.sourceStatus,
   });
 
   final Map<String, dynamic> item;
@@ -154,6 +159,7 @@ class _SubtitleLibraryFileRow extends StatelessWidget {
   final VoidCallback onPreviewFile;
   final VoidCallback onLoadSubtitle;
   final VoidCallback onShowOptions;
+  final SubtitleSourceStatus? sourceStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -193,13 +199,38 @@ class _SubtitleLibraryFileRow extends StatelessWidget {
                     style: const TextStyle(fontSize: 14),
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (!isFolder && size is int)
-                    Text(
-                      formatBytes(size),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                  if (!isFolder && (size is int || sourceStatus != null))
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (size is int)
+                          Text(
+                            formatBytes(size),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                          ),
+                        if (sourceStatus != null &&
+                            sourceStatus!.availability !=
+                                SubtitleSourceAvailability.unknown)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              sourceStatus!.userLabel,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: sourceStatus!.isMissing
+                                    ? Theme.of(context).colorScheme.error
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                 ],
               ),

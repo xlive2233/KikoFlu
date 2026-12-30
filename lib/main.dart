@@ -44,6 +44,8 @@ import 'src/utils/desktop_window_options.dart';
 import 'src/utils/global_keys.dart';
 import 'src/utils/system_ui_style.dart';
 import 'src/widgets/screen_awake_observer.dart';
+import 'src/widgets/subtitle_library_error_panel.dart';
+import 'src/services/subtitle_library_error_logger.dart';
 
 void _setEnv(String key, String value) {
   if (Platform.isWindows) {
@@ -248,6 +250,31 @@ sub-auto=no
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // 字幕库页面的构建异常进入可复制错误页；其他页面仍使用 Flutter 默认错误组件。
+  unawaited(SubtitleLibraryErrorLogger.instance.initialize());
+  FlutterError.onError = (details) {
+    SubtitleLibraryErrorLogger.instance.log(
+      details.exception,
+      details.stack,
+      context: 'flutter_error',
+    );
+    FlutterError.presentError(details);
+  };
+  WidgetsBinding.instance.platformDispatcher.onError = (error, stack) {
+    unawaited(SubtitleLibraryErrorLogger.instance.log(
+      error,
+      stack,
+      context: 'platform_dispatcher_error',
+    ));
+    return true;
+  };
+  ErrorWidget.builder = (details) {
+    if (SubtitleLibraryErrorScope.active) {
+      return SubtitleLibraryFatalErrorView(details: details);
+    }
+    return ErrorWidget(details.exception);
+  };
+
   if (Platform.isAndroid) {
     await enableEdgeToEdgeSystemUi();
   }
@@ -361,6 +388,11 @@ void main(List<String> args) async {
     () => runApp(const ProviderScope(child: KikoeruApp())),
     (error, stack) {
       LogService.instance.error('$error\n$stack', tag: 'Zone');
+      unawaited(SubtitleLibraryErrorLogger.instance.log(
+        error,
+        stack,
+        context: 'zone_error',
+      ));
     },
     zoneSpecification: ZoneSpecification(
       print: (self, parent, zone, line) {

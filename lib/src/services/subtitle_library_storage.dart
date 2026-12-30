@@ -566,7 +566,7 @@ class SubtitleLibraryStorage {
           match = candidate;
         }
         if (match == null && !createParents) {
-          throw const SubtitleStoragePathException('字幕路径不存在');
+          throw const SubtitleSourceMissingException('字幕索引仍在，但原字幕文件已缺失', code: 'source_not_found');
         }
         actual = match ?? policy.normalizeComponent(name, sanitize: true);
         path = fs.path.join(parent, actual);
@@ -636,11 +636,11 @@ class SubtitleLibraryStorage {
     if (physical != null) return fs.file(physical).readAsBytes();
     final source = await database.getLazySource(relative);
     if (source == null) {
-      throw const SubtitleStoragePathException('字幕路径不存在');
+      throw const SubtitleSourceMissingException('字幕索引仍在，但原字幕文件已缺失', code: 'source_not_found');
     }
     if (source.content != null) return source.content!;
     if (!source.hasArchive) {
-      throw const SubtitleStoragePathException('字幕内容不可用');
+      throw const SubtitleSourceMissingException('字幕索引仍在，但内置字幕内容不可用', code: 'content_unavailable');
     }
     final key = source.archiveKey!;
     if (key.isEmpty ||
@@ -656,12 +656,12 @@ class SubtitleLibraryStorage {
           token.contains('/') ||
           token.contains('\\') ||
           token.contains('..')) {
-        throw const SubtitleStoragePathException('字幕 SAF 索引无效');
+        throw const SubtitleSourceMissingException('字幕来源索引无效', code: 'saf_index_invalid');
       }
       final manifestPath = lazyStore.safManifestPath(token);
       if (await fs.type(manifestPath, followLinks: false) !=
           FileSystemEntityType.file) {
-        throw const SubtitleStoragePathException('字幕来源索引缺失');
+        throw const SubtitleSourceMissingException('字幕来源索引缺失', code: 'saf_manifest_missing');
       }
       try {
         return await const AndroidSubtitleDirectoryPicker().readSafEntry(
@@ -669,7 +669,7 @@ class SubtitleLibraryStorage {
           entry: source.archiveEntry ?? relative,
         );
       } catch (_) {
-        throw const SubtitleStoragePathException('字幕来源文件夹已不可用');
+        throw const SubtitleSourceMissingException('字幕来源文件夹已不可用', code: 'saf_folder_unavailable');
       }
     }
     final archivePath = lazyStore.archivePath(key);
@@ -686,13 +686,13 @@ class SubtitleLibraryStorage {
     if (fs is LocalFileSystem) {
       if (await fs.type(archivePath, followLinks: false) !=
           FileSystemEntityType.file) {
-        throw const SubtitleStoragePathException('字幕归档文件缺失');
+        throw const SubtitleSourceMissingException('字幕归档文件已缺失', code: 'archive_missing');
       }
       return readLazyZipEntryBytesLocal(archivePath, ref);
     }
     if (await fs.type(archivePath, followLinks: false) !=
         FileSystemEntityType.file) {
-      throw const SubtitleStoragePathException('字幕归档文件缺失');
+      throw const SubtitleSourceMissingException('字幕归档文件已缺失', code: 'archive_missing');
     }
     return readLazyZipEntryBytesFromArchive(
       await fs.file(archivePath).readAsBytes(),
