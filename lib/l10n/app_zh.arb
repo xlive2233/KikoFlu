@@ -902,10 +902,16 @@
       }
     }
   },
-  "subtitleLibraryRootSummary": "全库 {count} 个文件 • {size}（含子目录）",
-  "@subtitleLibraryRootSummary": {
+  "subtitleLibraryRootWorkFileSummary": "{works} 部作品 · {files} 个字幕文件",
+  "@subtitleLibraryRootWorkFileSummary": {
     "placeholders": {
-      "count": {"type": "int"},
+      "works": {"type": "int"},
+      "files": {"type": "int"}
+    }
+  },
+  "subtitleLibraryRootSizeSummary": "{size}（含子目录）",
+  "@subtitleLibraryRootSizeSummary": {
+    "placeholders": {
       "size": {"type": "String"}
     }
   },

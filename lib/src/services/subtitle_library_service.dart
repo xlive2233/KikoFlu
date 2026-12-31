@@ -968,12 +968,14 @@ class LibraryStats {
   final int totalWorks;
   final int totalSize;
   final int folderCount;
+  final bool sizeAvailable;
 
   LibraryStats({
     required this.totalFiles,
     this.totalWorks = 0,
     required this.totalSize,
     required this.folderCount,
+    this.sizeAvailable = true,
   });
 
   factory LibraryStats.fromDatabase(
@@ -987,19 +989,21 @@ class LibraryStats {
     );
   }
 
-  /// 大库分页和诊断刷新只拿到低成本聚合结果；数据库计数失败时返回
-  /// null，由页面保留上一次成功统计，避免把“未知”显示成 0。
+  /// 大库分页和诊断刷新只拿到低成本聚合结果；文件数或作品数未知时
+  /// 返回 null，由页面保留上一次成功统计，避免把“未知”显示成 0。
+  /// 体积可能因 SAF 元数据缺失而为 null，此时只隐藏体积次级信息。
   static LibraryStats? fromDiagnostics(
     SubtitleLibraryDiagnostics diagnostics,
   ) {
     final fileCount = diagnostics.fileCount;
-    final totalSize = diagnostics.totalSize;
-    if (fileCount == null || totalSize == null) return null;
+    final workCount = diagnostics.workCount;
+    if (fileCount == null || workCount == null) return null;
     return LibraryStats(
       totalFiles: fileCount,
-      totalWorks: diagnostics.workCount ?? 0,
-      totalSize: totalSize,
+      totalWorks: workCount,
+      totalSize: diagnostics.totalSize ?? 0,
       folderCount: 0,
+      sizeAvailable: diagnostics.totalSize != null,
     );
   }
 
@@ -1137,7 +1141,7 @@ class SubtitleLibraryDiagnostics {
             : (archiveDirectoryExists == true ? '存在（未计数）' : '不存在或无法读取');
     return [
       '数据库行数：${value(fileCount)}',
-      '作品数（按 work_id 聚合）：${value(workCount)}',
+      '作品/专辑数（优先 work_id，缺失时按作品目录聚合）：${value(workCount)}',
       '字幕总大小：${totalSize == null ? '未知' : '$totalSize B'}',
       '数据库文件大小：${databaseBytes == null ? '未知' : '$databaseBytes B'}',
       '归档目录：$archiveState',

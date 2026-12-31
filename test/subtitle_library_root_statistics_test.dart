@@ -53,13 +53,13 @@ void main() {
     });
 
     tearDown(() async {
-      await SubtitleDatabase.instance.database.then((db) => db.close());
+      await SubtitleDatabase.instance.resetForTesting();
       await Hive.close();
       PathProviderPlatform.instance = originalPathProvider;
       await temp.delete(recursive: true);
     });
 
-    test("根目录直接子项是文件夹时，全局 SQL 统计仍递归包含字幕和内容体积",
+    test("根目录直接子项是文件夹时，全局 SQL 统计仍递归包含作品和字幕",
         () async {
       final db = await SubtitleDatabase.instance.database;
       await db.insert("subtitle_files", {
@@ -85,20 +85,27 @@ void main() {
         "file_size": 0,
         "archive_uncompressed_size": 7,
       });
+      // 无法解析数字作品号时，按“分类/专辑目录”去重，不能把该专辑漏算。
+      await db.insert("subtitle_files", {
+        "file_name": "album.srt",
+        "relative_path": "已解析/PlainAlbum/album.srt",
+        "category": "已解析",
+        "file_size": 4,
+      });
 
       final statistics =
           await SubtitleDatabase.instance.getLibraryStatistics();
-      expect(statistics.totalFiles, 3);
-      expect(statistics.totalWorks, 2);
+      expect(statistics.totalFiles, 4);
+      expect(statistics.totalWorks, 3);
       // 普通 file_size 优先；file_size 缺失时分别回退到 BLOB 长度和
       // ZIP 中央目录记录的解压后大小。
-      expect(statistics.totalSize, 22);
+      expect(statistics.totalSize, 26);
 
       final diagnostics =
           await SubtitleLibraryService.getLibraryDiagnostics();
-      expect(diagnostics.fileCount, 3);
-      expect(diagnostics.workCount, 2);
-      expect(diagnostics.totalSize, 22);
+      expect(diagnostics.fileCount, 4);
+      expect(diagnostics.workCount, 3);
+      expect(diagnostics.totalSize, 26);
 
       final rootPage = await SubtitleLibraryService.getDirectoryPage(
         relativeDir: "",
@@ -110,19 +117,32 @@ void main() {
       expect(rootPage.items.single["isLazyDirectory"], isTrue);
     });
 
-    test("诊断数据可映射为底部全局统计；数据库计数失败时不伪造为 0", () {
+    test("诊断数据可映射为底部统计；体积未知时只隐藏体积，不伪造计数", () {
       final stats = LibraryStats.fromDiagnostics(
         const SubtitleLibraryDiagnostics(
           fileCount: 63808,
           workCount: 7801,
-          totalSize: 123456789,
+          totalSize: 337 * 1024 * 1024,
         ),
       );
 
       expect(stats, isNotNull);
       expect(stats!.totalFiles, 63808);
       expect(stats.totalWorks, 7801);
-      expect(stats.totalSize, 123456789);
+      expect(stats.totalSize, 337 * 1024 * 1024);
+      expect(stats.sizeAvailable, isTrue);
+
+      final sizeUnknown = LibraryStats.fromDiagnostics(
+        const SubtitleLibraryDiagnostics(
+          fileCount: 63808,
+          workCount: 7801,
+        ),
+      );
+      expect(sizeUnknown, isNotNull);
+      expect(sizeUnknown!.totalFiles, 63808);
+      expect(sizeUnknown.totalWorks, 7801);
+      expect(sizeUnknown.totalSize, 0);
+      expect(sizeUnknown.sizeAvailable, isFalse);
 
       expect(
         LibraryStats.fromDiagnostics(
@@ -132,10 +152,31 @@ void main() {
       );
       expect(
         LibraryStats.fromDiagnostics(
-          const SubtitleLibraryDiagnostics(totalSize: 123),
+          const SubtitleLibraryDiagnostics(workCount: 7801),
         ),
         isNull,
       );
+    });
+
+    test("数据库统计失败时诊断计数为空，映射结果不伪造为 0", () async {
+      final db = await SubtitleDatabase.instance.database;
+      await db.insert("subtitle_files", {
+        "file_name": "blob.lrc",
+        "relative_path": "已解析/RJ1/blob.lrc",
+        "category": "已解析",
+        "work_id": 1,
+        "file_size": 1,
+      });
+      // 直接让聚合查询失败；该用例位于最后，不会影响其他测试的数据库状态。
+      await db.execute("DROP TABLE subtitle_files");
+
+      final diagnostics =
+          await SubtitleLibraryService.getLibraryDiagnostics();
+      expect(diagnostics.databaseError, isNotNull);
+      expect(diagnostics.fileCount, isNull);
+      expect(diagnostics.workCount, isNull);
+      expect(diagnostics.totalSize, isNull);
+      expect(LibraryStats.fromDiagnostics(diagnostics), isNull);
     });
   });
 }

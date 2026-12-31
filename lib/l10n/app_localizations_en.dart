@@ -2988,8 +2988,13 @@ class SEn extends S {
   }
 
   @override
-  String subtitleLibraryRootSummary(int count, String size) {
-    return 'All library: $count files • $size (including subfolders)';
+  String subtitleLibraryRootWorkFileSummary(int works, int files) {
+    return '$works works · $files subtitle files';
+  }
+
+  @override
+  String subtitleLibraryRootSizeSummary(String size) {
+    return '$size (including subfolders)';
   }
 
   @override

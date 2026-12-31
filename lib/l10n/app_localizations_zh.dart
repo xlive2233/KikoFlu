@@ -2894,8 +2894,13 @@ class SZh extends S {
   }
 
   @override
-  String subtitleLibraryRootSummary(int count, String size) {
-    return '全库 $count 个文件 • $size（含子目录）';
+  String subtitleLibraryRootWorkFileSummary(int works, int files) {
+    return '$works 部作品 · $files 个字幕文件';
+  }
+
+  @override
+  String subtitleLibraryRootSizeSummary(String size) {
+    return '$size（含子目录）';
   }
 
   @override
@@ -6682,8 +6687,13 @@ class SZhHant extends SZh {
   }
 
   @override
-  String subtitleLibraryRootSummary(int count, String size) {
-    return '全庫 $count 個檔案 • $size（含子目錄）';
+  String subtitleLibraryRootWorkFileSummary(int works, int files) {
+    return '$works 部作品 · $files 個字幕檔案';
+  }
+
+  @override
+  String subtitleLibraryRootSizeSummary(String size) {
+    return '$size（含子目錄）';
   }
 
   @override

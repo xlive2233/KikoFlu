@@ -1832,10 +1832,16 @@
       }
     }
   },
-  "subtitleLibraryRootSummary": "All library: {count} files • {size} (including subfolders)",
-  "@subtitleLibraryRootSummary": {
+  "subtitleLibraryRootWorkFileSummary": "{works} works · {files} subtitle files",
+  "@subtitleLibraryRootWorkFileSummary": {
     "placeholders": {
-      "count": {"type": "int"},
+      "works": {"type": "int"},
+      "files": {"type": "int"}
+    }
+  },
+  "subtitleLibraryRootSizeSummary": "{size} (including subfolders)",
+  "@subtitleLibraryRootSizeSummary": {
+    "placeholders": {
       "size": {"type": "String"}
     }
   },

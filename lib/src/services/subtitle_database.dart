@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -145,6 +145,16 @@ class SubtitleDatabase {
       _opening = null;
       rethrow;
     }
+  }
+
+  @visibleForTesting
+  Future<void> resetForTesting() async {
+    final db = _database;
+    if (db != null) {
+      await db.close();
+    }
+    _database = null;
+    _opening = null;
   }
 
   Future<Database> _open() async {
@@ -686,14 +696,47 @@ class SubtitleDatabase {
   Future<SubtitleLibraryStatistics> getLibraryStatistics() async {
     final db = await database;
     final rows = await db.rawQuery(
-      'SELECT COUNT(*) AS total_files, '
-      'COALESCE(SUM(CASE '
-      'WHEN file_size > 0 THEN file_size '
-      'WHEN content IS NOT NULL THEN LENGTH(content) '
-      'WHEN archive_uncompressed_size IS NOT NULL '
-      'THEN archive_uncompressed_size '
-      'ELSE 0 END), 0) AS total_size, '
-      'COUNT(DISTINCT work_id) AS total_works FROM subtitle_files',
+      r'''
+      WITH normalized_files AS (
+        SELECT *, REPLACE(relative_path, CHAR(92), CHAR(47)) AS normalized_path
+        FROM subtitle_files
+      ), work_keys AS (
+        SELECT *,
+          CASE
+            WHEN work_id IS NOT NULL THEN CAST(work_id AS TEXT)
+            WHEN instr(normalized_path, CHAR(47)) = 0 THEN normalized_path
+            WHEN instr(
+              substr(
+                normalized_path,
+                instr(normalized_path, CHAR(47)) + 1
+              ),
+              CHAR(47)
+            ) = 0 THEN normalized_path
+            ELSE substr(
+              normalized_path,
+              1,
+              instr(normalized_path, CHAR(47)) +
+                instr(
+                  substr(
+                    normalized_path,
+                    instr(normalized_path, CHAR(47)) + 1
+                  ),
+                  CHAR(47)
+                ) - 1
+            )
+          END AS work_key
+        FROM normalized_files
+      )
+      SELECT COUNT(*) AS total_files,
+      COALESCE(SUM(CASE
+        WHEN file_size > 0 THEN file_size
+        WHEN content IS NOT NULL THEN LENGTH(content)
+        WHEN archive_uncompressed_size IS NOT NULL
+        THEN archive_uncompressed_size
+        ELSE 0 END), 0) AS total_size,
+      COUNT(DISTINCT work_key) AS total_works
+      FROM work_keys
+      ''',
     );
     final row = rows.isNotEmpty ? rows.first : <String, Object?>{};
     return SubtitleLibraryStatistics(

@@ -2911,8 +2911,13 @@ class SJa extends S {
   }
 
   @override
-  String subtitleLibraryRootSummary(int count, String size) {
-    return 'ライブラリ全体: $count ファイル • $size（サブフォルダーを含む）';
+  String subtitleLibraryRootWorkFileSummary(int works, int files) {
+    return '$works 作品 · $files 字幕ファイル';
+  }
+
+  @override
+  String subtitleLibraryRootSizeSummary(String size) {
+    return '$size（サブフォルダーを含む）';
   }
 
   @override

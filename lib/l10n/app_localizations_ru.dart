@@ -2998,8 +2998,13 @@ class SRu extends S {
   }
 
   @override
-  String subtitleLibraryRootSummary(int count, String size) {
-    return 'Вся библиотека: $count файлов • $size (включая подпапки)';
+  String subtitleLibraryRootWorkFileSummary(int works, int files) {
+    return '$works работ · $files файлов субтитров';
+  }
+
+  @override
+  String subtitleLibraryRootSizeSummary(String size) {
+    return '$size (включая подпапки)';
   }
 
   @override

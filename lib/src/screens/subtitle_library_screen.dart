@@ -526,6 +526,46 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
     }
   }
 
+  Widget _buildRootSummary(BuildContext context) {
+    final stats = _stats;
+    if (stats == null) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final mutedColor = theme.colorScheme.onSurfaceVariant.withValues(
+      alpha: 0.8,
+    );
+    final primaryStyle = theme.textTheme.labelMedium?.copyWith(
+      color: mutedColor,
+    );
+    final secondaryStyle = theme.textTheme.labelSmall?.copyWith(
+      color: mutedColor,
+    );
+    final showSize = stats.sizeAvailable && stats.totalSize > 0;
+
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: S.of(context).subtitleLibraryRootWorkFileSummary(
+              stats.totalWorks,
+              stats.totalFiles,
+            ),
+            style: primaryStyle,
+          ),
+          if (showSize) ...[
+            TextSpan(text: '  ·  ', style: secondaryStyle),
+            TextSpan(
+              text: S.of(context).subtitleLibraryRootSizeSummary(
+                stats.sizeFormatted,
+              ),
+              style: secondaryStyle,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   String _relativeLibraryPath(String absolutePath) {
     final root = _rootPath;
     if (root == null || root.isEmpty) return '';
@@ -1866,23 +1906,10 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
             else if (_rootPath != null && _currentPath == _rootPath)
               Positioned(
                 left: 16,
+                right: 16,
                 bottom: MediaQuery.paddingOf(context).bottom + 12,
                 child: IgnorePointer(
-                  child: Text(
-                    _stats == null
-                        ? ''
-                        : S
-                              .of(context)
-                              .subtitleLibraryRootSummary(
-                                _stats!.totalFiles,
-                                _stats!.sizeFormatted,
-                              ),
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
-                    ),
-                  ),
+                  child: _buildRootSummary(context),
                 ),
               ),
           ],
