@@ -13,6 +13,7 @@ import '../providers/settings_provider.dart';
 import '../widgets/text_preview_screen.dart';
 import '../widgets/subtitle_library_content_view.dart';
 import '../widgets/subtitle_library_file_list.dart';
+import '../widgets/subtitle_library_root_summary.dart';
 import '../widgets/subtitle_library_folder_browser_dialog.dart';
 import '../widgets/manual_subtitle_load_flow.dart';
 import '../widgets/subtitle_library_guide_dialog.dart';
@@ -524,46 +525,6 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
         _diagnostics = diagnostics;
       });
     }
-  }
-
-  Widget _buildRootSummary(BuildContext context) {
-    final stats = _stats;
-    if (stats == null) return const SizedBox.shrink();
-
-    final theme = Theme.of(context);
-    final mutedColor = theme.colorScheme.onSurfaceVariant.withValues(
-      alpha: 0.8,
-    );
-    final primaryStyle = theme.textTheme.labelMedium?.copyWith(
-      color: mutedColor,
-    );
-    final secondaryStyle = theme.textTheme.labelSmall?.copyWith(
-      color: mutedColor,
-    );
-    final showSize = stats.sizeAvailable && stats.totalSize > 0;
-
-    return Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: S.of(context).subtitleLibraryRootWorkFileSummary(
-              stats.totalWorks,
-              stats.totalFiles,
-            ),
-            style: primaryStyle,
-          ),
-          if (showSize) ...[
-            TextSpan(text: '  ·  ', style: secondaryStyle),
-            TextSpan(
-              text: S.of(context).subtitleLibraryRootSizeSummary(
-                stats.sizeFormatted,
-              ),
-              style: secondaryStyle,
-            ),
-          ],
-        ],
-      ),
-    );
   }
 
   String _relativeLibraryPath(String absolutePath) {
@@ -1903,13 +1864,15 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                 bottom: MediaQuery.paddingOf(context).bottom + 12,
                 child: _buildImportStatusCard(),
               )
-            else if (_rootPath != null && _currentPath == _rootPath)
+            else if (_rootPath != null &&
+                _currentPath == _rootPath &&
+                _stats != null)
               Positioned(
                 left: 16,
-                right: 16,
-                bottom: MediaQuery.paddingOf(context).bottom + 12,
+                right: SubtitleLibraryRootSummary.fabHorizontalReserve,
+                bottom: SubtitleLibraryRootSummary.bottomOffset(context),
                 child: IgnorePointer(
-                  child: _buildRootSummary(context),
+                  child: SubtitleLibraryRootSummary(stats: _stats!),
                 ),
               ),
           ],
