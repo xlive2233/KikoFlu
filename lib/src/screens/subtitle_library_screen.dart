@@ -407,9 +407,18 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
 
     SubtitleLibraryDiagnostics? diagnostics;
     try {
-      diagnostics = await SubtitleLibraryService.getLibraryDiagnostics();
+      final loadedDiagnostics =
+          await SubtitleLibraryService.getLibraryDiagnostics();
+      diagnostics = loadedDiagnostics;
       if (mounted && requestId == _loadSeq) {
-        setState(() => _diagnostics = diagnostics);
+        setState(() {
+          _diagnostics = loadedDiagnostics;
+          final libraryStats =
+              LibraryStats.fromDiagnostics(loadedDiagnostics);
+          if (libraryStats != null) {
+            _stats = libraryStats;
+          }
+        });
       }
     } catch (_) {
       // 计数失败不阻止后续读取；错误页会显示“未知”。
@@ -829,7 +838,13 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
         isCancelled: () => !mounted || _loadCancelled,
       );
       if (mounted) {
-        setState(() => _diagnostics = diagnostics);
+        setState(() {
+          _diagnostics = diagnostics;
+          final libraryStats = LibraryStats.fromDiagnostics(diagnostics);
+          if (libraryStats != null) {
+            _stats = libraryStats;
+          }
+        });
       }
     } on SubtitleLibraryLoadCancelledException {
       return;
@@ -1858,7 +1873,7 @@ class _SubtitleLibraryScreenState extends ConsumerState<SubtitleLibraryScreen> {
                         ? ''
                         : S
                               .of(context)
-                              .nFilesWithSize(
+                              .subtitleLibraryRootSummary(
                                 _stats!.totalFiles,
                                 _stats!.sizeFormatted,
                               ),

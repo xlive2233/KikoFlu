@@ -885,6 +885,7 @@
   "deleteWithCount": "Удалить ({count})",
   "searchSubtitles": "Поиск субтитров...",
   "nFilesWithSize": "{count} файлов • {size}",
+  "subtitleLibraryRootSummary": "Вся библиотека: {count} файлов • {size} (включая подпапки)",
   "rootDirectory": "Корень",
   "goToParent": "На уровень выше",
   "moveToTarget": "Переместить в: {name}",

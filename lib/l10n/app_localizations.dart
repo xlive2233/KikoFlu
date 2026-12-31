@@ -5328,6 +5328,12 @@ abstract class S {
   /// **'{count} files • {size}'**
   String nFilesWithSize(int count, String size);
 
+  /// No description provided for @subtitleLibraryRootSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'All library: {count} files • {size} (including subfolders)'**
+  String subtitleLibraryRootSummary(int count, String size);
+
   /// No description provided for @rootDirectory.
   ///
   /// In en, this message translates to:

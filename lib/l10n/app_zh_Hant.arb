@@ -885,6 +885,7 @@
   "deleteWithCount": "刪除 ({count})",
   "searchSubtitles": "搜尋字幕...",
   "nFilesWithSize": "{count} 個檔案 • {size}",
+  "subtitleLibraryRootSummary": "全庫 {count} 個檔案 • {size}（含子目錄）",
   "rootDirectory": "根目錄",
   "goToParent": "返回上級",
   "moveToTarget": "移動到: {name}",

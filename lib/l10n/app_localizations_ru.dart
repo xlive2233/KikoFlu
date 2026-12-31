@@ -2998,6 +2998,11 @@ class SRu extends S {
   }
 
   @override
+  String subtitleLibraryRootSummary(int count, String size) {
+    return 'Вся библиотека: $count файлов • $size (включая подпапки)';
+  }
+
+  @override
   String get rootDirectory => 'Корень';
 
   @override

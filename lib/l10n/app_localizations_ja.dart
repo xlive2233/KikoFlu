@@ -2911,6 +2911,11 @@ class SJa extends S {
   }
 
   @override
+  String subtitleLibraryRootSummary(int count, String size) {
+    return 'ライブラリ全体: $count ファイル • $size（サブフォルダーを含む）';
+  }
+
+  @override
   String get rootDirectory => 'ルート';
 
   @override

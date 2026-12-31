@@ -2988,6 +2988,11 @@ class SEn extends S {
   }
 
   @override
+  String subtitleLibraryRootSummary(int count, String size) {
+    return 'All library: $count files • $size (including subfolders)';
+  }
+
+  @override
   String get rootDirectory => 'Root';
 
   @override

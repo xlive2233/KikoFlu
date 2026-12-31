@@ -1832,6 +1832,13 @@
       }
     }
   },
+  "subtitleLibraryRootSummary": "All library: {count} files • {size} (including subfolders)",
+  "@subtitleLibraryRootSummary": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "size": {"type": "String"}
+    }
+  },
   "rootDirectory": "Root",
   "goToParent": "Go to parent",
   "moveToTarget": "Move to: {name}",

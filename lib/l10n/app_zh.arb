@@ -902,6 +902,13 @@
       }
     }
   },
+  "subtitleLibraryRootSummary": "全库 {count} 个文件 • {size}（含子目录）",
+  "@subtitleLibraryRootSummary": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "size": {"type": "String"}
+    }
+  },
   "rootDirectory": "根目录",
   "goToParent": "返回上级",
   "moveToTarget": "移动到: {name}",

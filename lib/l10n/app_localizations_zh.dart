@@ -2894,6 +2894,11 @@ class SZh extends S {
   }
 
   @override
+  String subtitleLibraryRootSummary(int count, String size) {
+    return '全库 $count 个文件 • $size（含子目录）';
+  }
+
+  @override
   String get rootDirectory => '根目录';
 
   @override
@@ -6674,6 +6679,11 @@ class SZhHant extends SZh {
   @override
   String nFilesWithSize(int count, String size) {
     return '$count 個檔案 • $size';
+  }
+
+  @override
+  String subtitleLibraryRootSummary(int count, String size) {
+    return '全庫 $count 個檔案 • $size（含子目錄）';
   }
 
   @override

@@ -687,7 +687,12 @@ class SubtitleDatabase {
     final db = await database;
     final rows = await db.rawQuery(
       'SELECT COUNT(*) AS total_files, '
-      'COALESCE(SUM(file_size), 0) AS total_size, '
+      'COALESCE(SUM(CASE '
+      'WHEN file_size > 0 THEN file_size '
+      'WHEN content IS NOT NULL THEN LENGTH(content) '
+      'WHEN archive_uncompressed_size IS NOT NULL '
+      'THEN archive_uncompressed_size '
+      'ELSE 0 END), 0) AS total_size, '
       'COUNT(DISTINCT work_id) AS total_works FROM subtitle_files',
     );
     final row = rows.isNotEmpty ? rows.first : <String, Object?>{};

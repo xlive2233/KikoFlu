@@ -885,6 +885,7 @@
   "deleteWithCount": "削除 ({count})",
   "searchSubtitles": "字幕を検索...",
   "nFilesWithSize": "{count} ファイル • {size}",
+  "subtitleLibraryRootSummary": "ライブラリ全体: {count} ファイル • {size}（サブフォルダーを含む）",
   "rootDirectory": "ルート",
   "goToParent": "上の階層へ",
   "moveToTarget": "移動先: {name}",

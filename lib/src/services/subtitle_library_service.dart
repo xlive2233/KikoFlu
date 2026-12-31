@@ -377,6 +377,7 @@ class SubtitleLibraryService {
     final database = SubtitleDatabase.instance;
     int? fileCount;
     int? workCount;
+    int? totalSize;
     int? dbBytes;
     String? databaseError;
 
@@ -384,6 +385,7 @@ class SubtitleLibraryService {
       final stats = await database.getLibraryStatistics();
       fileCount = stats.totalFiles;
       workCount = stats.totalWorks;
+      totalSize = stats.totalSize;
     } catch (error) {
       databaseError = error.runtimeType.toString();
     }
@@ -423,6 +425,7 @@ class SubtitleLibraryService {
     return SubtitleLibraryDiagnostics(
       fileCount: fileCount,
       workCount: workCount,
+      totalSize: totalSize,
       databaseBytes: dbBytes,
       databaseError: databaseError,
       archiveDirectoryExists: archiveDirectoryExists,
@@ -980,6 +983,22 @@ class LibraryStats {
       totalFiles: statistics.totalFiles,
       totalWorks: statistics.totalWorks,
       totalSize: statistics.totalSize,
+      folderCount: 0,
+    );
+  }
+
+  /// 大库分页和诊断刷新只拿到低成本聚合结果；数据库计数失败时返回
+  /// null，由页面保留上一次成功统计，避免把“未知”显示成 0。
+  static LibraryStats? fromDiagnostics(
+    SubtitleLibraryDiagnostics diagnostics,
+  ) {
+    final fileCount = diagnostics.fileCount;
+    final totalSize = diagnostics.totalSize;
+    if (fileCount == null || totalSize == null) return null;
+    return LibraryStats(
+      totalFiles: fileCount,
+      totalWorks: diagnostics.workCount ?? 0,
+      totalSize: totalSize,
       folderCount: 0,
     );
   }
