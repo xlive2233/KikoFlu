@@ -24,6 +24,8 @@ class UpdateService {
       // Get current version
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = packageInfo.version;
+      final currentComparisonVersion =
+          comparisonVersionForPackageInfo(packageInfo);
 
       // Check if we should skip the check (recently checked)
       if (!force) {
@@ -34,7 +36,11 @@ class UpdateService {
         if (now - lastCheckTime < 3600000) {
           final lastCheckedVersion = prefs.getString(_keyLastCheckedVersion);
           if (lastCheckedVersion != null &&
-              lastCheckedVersion != currentVersion) {
+              lastCheckedVersion.isNotEmpty &&
+              isNewVersionAvailable(
+                currentVersion: currentComparisonVersion,
+                latestVersion: lastCheckedVersion,
+              )) {
             return UpdateInfo(
               latestVersion: lastCheckedVersion,
               currentVersion: currentVersion,
@@ -79,9 +85,11 @@ class UpdateService {
         await prefs.setInt(
             _keyLastCheckTime, DateTime.now().millisecondsSinceEpoch);
 
-        // Compare versions
-        final hasNewVersion =
-            _compareVersions(currentVersion, latestVersion) < 0;
+        // 网络结果也使用与缓存分支相同的风味/构建号判定规则。
+        final hasNewVersion = isNewVersionAvailable(
+          currentVersion: currentComparisonVersion,
+          latestVersion: latestVersion,
+        );
 
         return UpdateInfo(
           latestVersion: latestVersion,
@@ -111,10 +119,14 @@ class UpdateService {
 
       // Get current version
       final packageInfo = await PackageInfo.fromPlatform();
-      final currentVersion = packageInfo.version;
+      final currentComparisonVersion =
+          comparisonVersionForPackageInfo(packageInfo);
 
       // Show red dot if there's a new version and it hasn't been notified
-      return _compareVersions(currentVersion, lastCheckedVersion) < 0 &&
+      return isNewVersionAvailable(
+            currentVersion: currentComparisonVersion,
+            latestVersion: lastCheckedVersion,
+          ) &&
           lastCheckedVersion != lastNotifiedVersion;
     } catch (e) {
       return false;
@@ -134,21 +146,86 @@ class UpdateService {
     }
   }
 
-  /// Compare two version strings
-  /// Returns: -1 if v1 < v2, 0 if equal, 1 if v1 > v2
-  int _compareVersions(String v1, String v2) {
-    final parts1 = v1.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final parts2 = v2.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+  /// 将平台版本名和 versionCode 组装成可比较的完整版本。
+  /// PackageInfo.version 通常只包含版本名（例如 3.8.2-Gemini），
+  /// 构建号需要单独追加，避免同一风味的不同构建号被当成相同版本。
+  static String comparisonVersionForPackageInfo(PackageInfo packageInfo) {
+    final version = packageInfo.version.trim();
+    final buildNumber = packageInfo.buildNumber.trim();
+    if (buildNumber.isEmpty || version.contains('+')) {
+      return version;
+    }
+    return '$version+$buildNumber';
+  }
 
+  /// 判断远端版本是否应提示为更新。
+  ///
+  /// 核心版本更高时一定提示；核心版本相同时，只有同一风味/发布线且
+  /// 远端构建号确实更高才提示。不同风味（例如自定义 Gemini 包与正式版）
+  /// 即使核心版本相同，也不跨发布线提示。
+  static bool isNewVersionAvailable({
+    required String currentVersion,
+    required String latestVersion,
+  }) {
+    final current = _parseVersion(currentVersion);
+    final latest = _parseVersion(latestVersion);
+
+    final coreComparison =
+        _compareCoreVersions(current.coreParts, latest.coreParts);
+    if (coreComparison != 0) {
+      return coreComparison < 0;
+    }
+
+    if (current.flavor != latest.flavor) {
+      return false;
+    }
+
+    return latest.buildNumber > current.buildNumber;
+  }
+
+  static _ParsedVersion _parseVersion(String value) {
+    var normalized = value.trim();
+    if (normalized.startsWith('v') || normalized.startsWith('V')) {
+      normalized = normalized.substring(1);
+    }
+
+    var buildNumber = 0;
+    final plusIndex = normalized.indexOf('+');
+    if (plusIndex >= 0) {
+      final buildText = normalized.substring(plusIndex + 1).trim();
+      buildNumber = int.tryParse(buildText) ?? 0;
+      normalized = normalized.substring(0, plusIndex).trim();
+    }
+
+    var flavor = '';
+    final dashIndex = normalized.indexOf('-');
+    if (dashIndex >= 0) {
+      flavor = normalized.substring(dashIndex + 1).trim();
+      normalized = normalized.substring(0, dashIndex).trim();
+    }
+
+    final coreParts = normalized
+        .split('.')
+        .map((part) => int.tryParse(part.trim()) ?? 0)
+        .toList();
+
+    return _ParsedVersion(
+      coreParts: coreParts,
+      flavor: flavor,
+      buildNumber: buildNumber,
+    );
+  }
+
+  static int _compareCoreVersions(List<int> current, List<int> latest) {
     final maxLength =
-        parts1.length > parts2.length ? parts1.length : parts2.length;
+        current.length > latest.length ? current.length : latest.length;
 
-    for (int i = 0; i < maxLength; i++) {
-      final p1 = i < parts1.length ? parts1[i] : 0;
-      final p2 = i < parts2.length ? parts2[i] : 0;
+    for (var i = 0; i < maxLength; i++) {
+      final currentPart = i < current.length ? current[i] : 0;
+      final latestPart = i < latest.length ? latest[i] : 0;
 
-      if (p1 < p2) return -1;
-      if (p1 > p2) return 1;
+      if (currentPart < latestPart) return -1;
+      if (currentPart > latestPart) return 1;
     }
 
     return 0;
@@ -165,6 +242,18 @@ class UpdateService {
       // Silent failure
     }
   }
+}
+
+class _ParsedVersion {
+  final List<int> coreParts;
+  final String flavor;
+  final int buildNumber;
+
+  const _ParsedVersion({
+    required this.coreParts,
+    required this.flavor,
+    required this.buildNumber,
+  });
 }
 
 /// Information about available updates
